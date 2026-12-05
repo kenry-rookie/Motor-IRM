@@ -19,6 +19,20 @@
 
 
 --
+-- Name: public; Type: SCHEMA; Schema: -; Owner: -
+--
+
+-- *not* creating schema, since initdb creates it
+
+
+--
+-- Name: SCHEMA public; Type: COMMENT; Schema: -; Owner: -
+--
+
+COMMENT ON SCHEMA public IS '';
+
+
+--
 -- Name: pg_trgm; Type: EXTENSION; Schema: -; Owner: -
 --
 
@@ -44,6 +58,18 @@ CREATE EXTENSION IF NOT EXISTS unaccent WITH SCHEMA public;
 --
 
 COMMENT ON EXTENSION unaccent IS 'text search dictionary that removes accents';
+
+
+--
+-- Name: fn_cash_injection_append_only(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.fn_cash_injection_append_only() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  RAISE EXCEPTION 'Un aporte a la caja no se modifica ni se borra.' USING ERRCODE = 'check_violation';
+END $$;
 
 
 --
@@ -159,6 +185,24 @@ BEGIN
     RETURN NEW;
 END
 $$;
+
+
+--
+-- Name: fn_purchase_invoice_not_voided(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.fn_purchase_invoice_not_voided() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF NEW."purchase_invoice_id" IS NOT NULL AND EXISTS (
+       SELECT 1 FROM "purchase_invoice" pi
+        WHERE pi."id" = NEW."purchase_invoice_id" AND pi."voided_at" IS NOT NULL) THEN
+    RAISE EXCEPTION 'La compra está anulada: no recibe pagos ni devoluciones.'
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_purchase_invoice_voided';
+  END IF;
+  RETURN NEW;
+END $$;
 
 
 --
@@ -325,6 +369,47 @@ $$;
 
 
 --
+-- Name: fn_service_order_one_open_per_motorcycle(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.fn_service_order_one_open_per_motorcycle() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+    v_released timestamptz;
+    v_open     integer;
+BEGIN
+    SELECT m."released_at" INTO v_released
+      FROM "motorcycle" m
+     WHERE m."id" = NEW."motorcycle_id"
+       FOR UPDATE;
+
+    IF v_released IS NOT NULL THEN
+        RAISE EXCEPTION 'La moto % ya no es de ese cliente: regístrela con su dueño nuevo', NEW."motorcycle_id"
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_service_order_motorcycle_released';
+    END IF;
+
+    SELECT so."id" INTO v_open
+      FROM "service_order" so
+     WHERE so."motorcycle_id" = NEW."motorcycle_id"
+       AND so."id" IS DISTINCT FROM NEW."id"
+       AND coalesce((SELECT sc."status"
+                       FROM "service_order_status_change" sc
+                      WHERE sc."service_order_id" = so."id"
+                      ORDER BY sc."changed_at" DESC, sc."id" DESC
+                      LIMIT 1), 'RECIBIDA') NOT IN ('ENTREGADA', 'CANCELADA')
+     LIMIT 1;
+
+    IF v_open IS NOT NULL THEN
+        RAISE EXCEPTION 'Esa moto ya está en el taller (orden %): no se recibe dos veces', v_open
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_service_order_one_open_per_motorcycle';
+    END IF;
+    RETURN NEW;
+END
+$$;
+
+
+--
 -- Name: fn_service_order_status_guard(); Type: FUNCTION; Schema: public; Owner: -
 --
 
@@ -352,6 +437,24 @@ BEGIN
     RETURN NEW;
 END
 $$;
+
+
+--
+-- Name: fn_staff_commission_min(); Type: FUNCTION; Schema: public; Owner: -
+--
+
+CREATE FUNCTION public.fn_staff_commission_min() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+DECLARE
+  min_rate NUMERIC := coalesce((SELECT "value"::numeric FROM "app_setting" WHERE "key" = 'comision_minima'), 0);
+BEGIN
+  IF NEW."commission_rate" IS NOT NULL AND NEW."commission_rate" < min_rate THEN
+    RAISE EXCEPTION 'La comisión mínima es % %%.', round(min_rate * 100)
+          USING ERRCODE = 'check_violation', CONSTRAINT = 'tg_staff_commission_min';
+  END IF;
+  RETURN NEW;
+END $$;
 
 
 --
@@ -399,6 +502,22 @@ $_$;
 
 
 --
+-- Name: _prisma_migrations; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public._prisma_migrations (
+    id character varying(36) NOT NULL,
+    checksum character varying(64) NOT NULL,
+    finished_at timestamp with time zone,
+    migration_name character varying(255) NOT NULL,
+    logs text,
+    rolled_back_at timestamp with time zone,
+    started_at timestamp with time zone DEFAULT now() NOT NULL,
+    applied_steps_count integer DEFAULT 0 NOT NULL
+);
+
+
+--
 -- Name: additional_fault; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -438,6 +557,21 @@ ALTER SEQUENCE public.additional_fault_id_seq OWNED BY public.additional_fault.i
 
 
 --
+-- Name: app_logo; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.app_logo (
+    id smallint DEFAULT 1 NOT NULL,
+    mime_type character varying(20),
+    data bytea,
+    updated_at timestamp(0) with time zone DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    updated_by_user_id integer,
+    CONSTRAINT ck_app_logo_image CHECK ((((mime_type IS NULL) AND (data IS NULL)) OR ((mime_type IS NOT NULL) AND ((mime_type)::text = ANY ((ARRAY['image/png'::character varying, 'image/jpeg'::character varying])::text[])) AND (data IS NOT NULL) AND ((octet_length(data) >= 1) AND (octet_length(data) <= 204800))))),
+    CONSTRAINT ck_app_logo_single CHECK ((id = 1))
+);
+
+
+--
 -- Name: app_session; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -469,6 +603,19 @@ CREATE SEQUENCE public.app_session_id_seq
 --
 
 ALTER SEQUENCE public.app_session_id_seq OWNED BY public.app_session.id;
+
+
+--
+-- Name: app_setting; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.app_setting (
+    key character varying(50) NOT NULL,
+    value character varying(200) NOT NULL,
+    updated_at timestamp(0) with time zone DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    updated_by_user_id integer,
+    CONSTRAINT ck_app_setting_key CHECK (((key)::text ~ '^[a-z][a-z0-9_]*$'::text))
+);
 
 
 --
@@ -506,6 +653,50 @@ CREATE SEQUENCE public.app_user_id_seq
 --
 
 ALTER SEQUENCE public.app_user_id_seq OWNED BY public.app_user.id;
+
+
+--
+-- Name: cash_injection; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.cash_injection (
+    id integer NOT NULL,
+    amount numeric(12,2) NOT NULL,
+    currency character varying(3) DEFAULT 'NIO'::character varying NOT NULL,
+    exchange_rate numeric(10,4),
+    source character varying(20) DEFAULT 'DUENO'::character varying NOT NULL,
+    purpose character varying(200) NOT NULL,
+    notes character varying(200),
+    authorized_by_user_id integer NOT NULL,
+    registered_by_user_id integer NOT NULL,
+    created_at timestamp(0) with time zone DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    CONSTRAINT ck_cash_injection_amount CHECK ((amount > (0)::numeric)),
+    CONSTRAINT ck_cash_injection_currency CHECK (((currency)::text = ANY ((ARRAY['NIO'::character varying, 'USD'::character varying])::text[]))),
+    CONSTRAINT ck_cash_injection_exchange CHECK (((((currency)::text = 'USD'::text) AND (exchange_rate > (0)::numeric)) OR (((currency)::text = 'NIO'::text) AND (exchange_rate IS NULL)))),
+    CONSTRAINT ck_cash_injection_other_notes CHECK ((((source)::text <> 'OTRO'::text) OR (btrim((COALESCE(notes, ''::character varying))::text) <> ''::text))),
+    CONSTRAINT ck_cash_injection_purpose CHECK ((btrim((purpose)::text) <> ''::text)),
+    CONSTRAINT ck_cash_injection_source CHECK (((source)::text = ANY ((ARRAY['DUENO'::character varying, 'OTRO'::character varying])::text[])))
+);
+
+
+--
+-- Name: cash_injection_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.cash_injection_id_seq
+    AS integer
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: cash_injection_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.cash_injection_id_seq OWNED BY public.cash_injection.id;
 
 
 --
@@ -793,7 +984,10 @@ CREATE TABLE public.customer_payment (
     exchange_rate numeric(10,4),
     payment_method_id integer NOT NULL,
     received_by_user_id integer NOT NULL,
+    cash_tendered numeric(12,2),
+    change_nio numeric(12,2),
     CONSTRAINT ck_customer_payment_amount CHECK ((amount > (0)::numeric)),
+    CONSTRAINT ck_customer_payment_change CHECK ((((cash_tendered IS NULL) AND (change_nio IS NULL)) OR (((currency)::text = 'USD'::text) AND (cash_tendered > amount) AND (change_nio > (0)::numeric)))),
     CONSTRAINT ck_customer_payment_currency CHECK (((currency)::text = ANY ((ARRAY['NIO'::character varying, 'USD'::character varying])::text[]))),
     CONSTRAINT ck_customer_payment_exchange CHECK (((((currency)::text = 'NIO'::text) AND (exchange_rate IS NULL)) OR (((currency)::text = 'USD'::text) AND (exchange_rate IS NOT NULL) AND (exchange_rate > (0)::numeric))))
 );
@@ -1028,6 +1222,8 @@ CREATE TABLE public.motorcycle (
     plate character varying(15),
     notes character varying(200),
     chassis_number character varying(30),
+    released_at timestamp(0) with time zone,
+    released_note character varying(200),
     CONSTRAINT ck_motorcycle_chassis_number CHECK (((chassis_number IS NULL) OR ((chassis_number)::text ~ '^[A-Z0-9-]{5,30}$'::text))),
     CONSTRAINT ck_motorcycle_color CHECK ((btrim((color)::text) <> ''::text)),
     CONSTRAINT ck_motorcycle_plate CHECK (((plate IS NULL) OR (btrim((plate)::text) <> ''::text)))
@@ -1339,10 +1535,14 @@ CREATE TABLE public.purchase_invoice (
     purchase_trip_id integer,
     notes character varying(200),
     created_at timestamp(0) with time zone DEFAULT CURRENT_TIMESTAMP(0) NOT NULL,
+    voided_at timestamp(0) with time zone,
+    voided_by_user_id integer,
+    void_reason character varying(200),
     CONSTRAINT ck_purchase_invoice_discount_amount CHECK ((discount_amount >= (0)::numeric)),
     CONSTRAINT ck_purchase_invoice_due_date CHECK (((((payment_terms)::text = 'CREDITO'::text) = (due_date IS NOT NULL)) AND ((due_date IS NULL) OR (due_date >= purchase_date)))),
     CONSTRAINT ck_purchase_invoice_invoice_number CHECK ((btrim((invoice_number)::text) <> ''::text)),
-    CONSTRAINT ck_purchase_invoice_payment_terms CHECK (((payment_terms)::text = ANY ((ARRAY['CONTADO'::character varying, 'CREDITO'::character varying])::text[])))
+    CONSTRAINT ck_purchase_invoice_payment_terms CHECK (((payment_terms)::text = ANY ((ARRAY['CONTADO'::character varying, 'CREDITO'::character varying])::text[]))),
+    CONSTRAINT ck_purchase_invoice_void CHECK ((((voided_at IS NULL) AND (voided_by_user_id IS NULL) AND (void_reason IS NULL)) OR ((voided_at IS NOT NULL) AND (voided_by_user_id IS NOT NULL) AND (length(btrim((void_reason)::text)) >= 5))))
 );
 
 
@@ -1869,8 +2069,11 @@ CREATE TABLE public.staff (
     active boolean DEFAULT true NOT NULL,
     kind character varying(20) DEFAULT 'MECANICO'::character varying NOT NULL,
     can_repair boolean DEFAULT true NOT NULL,
+    full_rate boolean DEFAULT false NOT NULL,
     CONSTRAINT ck_staff_commission_rate CHECK (((commission_rate > (0)::numeric) AND (commission_rate < (1)::numeric))),
+    CONSTRAINT ck_staff_full_rate CHECK (((NOT full_rate) OR (((kind)::text = 'MECANICO'::text) AND (commission_rate IS NULL)))),
     CONSTRAINT ck_staff_kind CHECK (((kind)::text = ANY ((ARRAY['DUENO'::character varying, 'MECANICO'::character varying, 'ENCARGADO'::character varying])::text[]))),
+    CONSTRAINT ck_staff_mechanic_pay CHECK ((((kind)::text <> 'MECANICO'::text) OR full_rate OR (commission_rate IS NOT NULL))),
     CONSTRAINT ck_staff_name CHECK ((btrim((name)::text) <> ''::text)),
     CONSTRAINT ck_staff_owner_no_commission CHECK ((((kind)::text <> 'DUENO'::text) OR (commission_rate IS NULL))),
     CONSTRAINT ck_staff_phone CHECK ((btrim((phone)::text) <> ''::text)),
@@ -2026,6 +2229,7 @@ CREATE TABLE public.supplier_payment (
     registered_by_user_id integer,
     notes character varying(200),
     purchase_trip_id integer,
+    voided_at timestamp(0) with time zone,
     CONSTRAINT ck_supplier_payment_amount CHECK ((amount > (0)::numeric)),
     CONSTRAINT ck_supplier_payment_currency CHECK (((currency)::text = ANY ((ARRAY['NIO'::character varying, 'USD'::character varying])::text[]))),
     CONSTRAINT ck_supplier_payment_exchange CHECK (((((currency)::text = 'NIO'::text) AND (exchange_rate IS NULL)) OR (((currency)::text = 'USD'::text) AND (exchange_rate IS NOT NULL) AND (exchange_rate > (0)::numeric)))),
@@ -2276,7 +2480,7 @@ CREATE VIEW public.v_customer_overview AS
             array_agg(DISTINCT mm.motorcycle_brand_id) AS brand_ids
            FROM (public.motorcycle m
              JOIN public.motorcycle_model mm ON ((mm.id = m.motorcycle_model_id)))
-          WHERE (m.customer_id = c.id)) mo ON (true))
+          WHERE ((m.customer_id = c.id) AND (m.released_at IS NULL))) mo ON (true))
      LEFT JOIN public.v_customer_balance b ON ((b.customer_id = c.id)));
 
 
@@ -2331,10 +2535,10 @@ CREATE TABLE public.warranty_claim (
 
 
 --
--- Name: v_money_movement; Type: VIEW; Schema: public; Owner: -
+-- Name: v_money_movement_base; Type: VIEW; Schema: public; Owner: -
 --
 
-CREATE VIEW public.v_money_movement AS
+CREATE VIEW public.v_money_movement_base AS
  WITH pay AS (
          SELECT cp.id,
             cp.paid_at,
@@ -2660,6 +2864,94 @@ UNION ALL
 
 
 --
+-- Name: v_money_movement; Type: VIEW; Schema: public; Owner: -
+--
+
+CREATE VIEW public.v_money_movement AS
+ SELECT b.business_day,
+    b.occurred_at,
+    b.kind,
+    b.direction,
+    b.in_drawer,
+    b.method,
+    b.currency,
+    b.amount,
+    b.amount_nio,
+    b.ref_table,
+    b.ref_id,
+    b.sale_invoice_id,
+    b.customer_id,
+    b.supplier_id,
+    b.detail,
+    b.user_id
+   FROM public.v_money_movement_base b
+  WHERE (NOT ((b.ref_table = 'supplier_payment'::text) AND (EXISTS ( SELECT 1
+           FROM public.supplier_payment sp
+          WHERE ((sp.id = b.ref_id) AND (sp.voided_at IS NOT NULL))))))
+UNION ALL
+ SELECT ((cp.paid_at AT TIME ZONE 'America/Managua'::text))::date AS business_day,
+    cp.paid_at AS occurred_at,
+    'DOLARES_DEL_VUELTO'::text AS kind,
+    'ENTRADA'::text AS direction,
+    (lower((pm.name)::text) = 'efectivo'::text) AS in_drawer,
+    pm.name AS method,
+    cp.currency,
+    (cp.cash_tendered - cp.amount) AS amount,
+    cp.change_nio AS amount_nio,
+    'customer_payment'::text AS ref_table,
+    cp.id AS ref_id,
+    NULL::integer AS sale_invoice_id,
+    NULL::integer AS customer_id,
+    NULL::integer AS supplier_id,
+    'Vuelto en córdobas'::text AS detail,
+    cp.received_by_user_id AS user_id
+   FROM (public.customer_payment cp
+     JOIN public.payment_method pm ON ((pm.id = cp.payment_method_id)))
+  WHERE (cp.change_nio IS NOT NULL)
+UNION ALL
+ SELECT ((cp.paid_at AT TIME ZONE 'America/Managua'::text))::date AS business_day,
+    cp.paid_at AS occurred_at,
+    'VUELTO_CORDOBAS'::text AS kind,
+    'SALIDA'::text AS direction,
+    (lower((pm.name)::text) = 'efectivo'::text) AS in_drawer,
+    pm.name AS method,
+    'NIO'::character varying AS currency,
+    cp.change_nio AS amount,
+    cp.change_nio AS amount_nio,
+    'customer_payment'::text AS ref_table,
+    cp.id AS ref_id,
+    NULL::integer AS sale_invoice_id,
+    NULL::integer AS customer_id,
+    NULL::integer AS supplier_id,
+    'Vuelto en córdobas'::text AS detail,
+    cp.received_by_user_id AS user_id
+   FROM (public.customer_payment cp
+     JOIN public.payment_method pm ON ((pm.id = cp.payment_method_id)))
+  WHERE (cp.change_nio IS NOT NULL)
+UNION ALL
+ SELECT ((ci.created_at AT TIME ZONE 'America/Managua'::text))::date AS business_day,
+    ci.created_at AS occurred_at,
+    'APORTE_CAJA'::text AS kind,
+    'ENTRADA'::text AS direction,
+    true AS in_drawer,
+    'Efectivo'::character varying AS method,
+    ci.currency,
+    ci.amount,
+        CASE
+            WHEN ((ci.currency)::text = 'USD'::text) THEN round((ci.amount * ci.exchange_rate), 2)
+            ELSE ci.amount
+        END AS amount_nio,
+    'cash_injection'::text AS ref_table,
+    ci.id AS ref_id,
+    NULL::integer AS sale_invoice_id,
+    NULL::integer AS customer_id,
+    NULL::integer AS supplier_id,
+    ((ci.purpose)::text || COALESCE((' · '::text || (ci.notes)::text), ''::text)) AS detail,
+    ci.authorized_by_user_id AS user_id
+   FROM public.cash_injection ci;
+
+
+--
 -- Name: v_product_margin; Type: VIEW; Schema: public; Owner: -
 --
 
@@ -2693,6 +2985,7 @@ CREATE VIEW public.v_supplier_product AS
     sum(l.quantity) OVER (PARTITION BY pi.supplier_id, l.product_id) AS total_quantity
    FROM (public.purchase_invoice_line l
      JOIN public.purchase_invoice pi ON ((pi.id = l.purchase_invoice_id)))
+  WHERE (pi.voided_at IS NULL)
   ORDER BY pi.supplier_id, l.product_id, pi.purchase_date DESC, pi.id DESC, l.id DESC;
 
 
@@ -2755,12 +3048,18 @@ CREATE VIEW public.v_purchase_invoice_balance AS
     pi.purchase_date,
     pi.payment_terms,
     pi.due_date,
-    (g.gross - pi.discount_amount) AS total,
+        CASE
+            WHEN (pi.voided_at IS NULL) THEN (g.gross - pi.discount_amount)
+            ELSE (0)::numeric
+        END AS total,
     r.returned,
     p.paid,
-    (((g.gross - pi.discount_amount) - r.returned) - p.paid) AS balance,
         CASE
-            WHEN (((((g.gross - pi.discount_amount) - r.returned) - p.paid) > (0)::numeric) AND (pi.due_date < CURRENT_DATE)) THEN (CURRENT_DATE - pi.due_date)
+            WHEN (pi.voided_at IS NULL) THEN (((g.gross - pi.discount_amount) - r.returned) - p.paid)
+            ELSE (0)::numeric
+        END AS balance,
+        CASE
+            WHEN ((pi.voided_at IS NULL) AND ((((g.gross - pi.discount_amount) - r.returned) - p.paid) > (0)::numeric) AND (pi.due_date < CURRENT_DATE)) THEN (CURRENT_DATE - pi.due_date)
             ELSE NULL::integer
         END AS days_overdue
    FROM (((public.purchase_invoice pi
@@ -2778,7 +3077,7 @@ CREATE VIEW public.v_purchase_invoice_balance AS
                     ELSE sp.amount
                 END), (0)::numeric) AS paid
            FROM public.supplier_payment sp
-          WHERE (sp.purchase_invoice_id = pi.id)) p);
+          WHERE ((sp.purchase_invoice_id = pi.id) AND (sp.voided_at IS NULL))) p);
 
 
 --
@@ -2809,14 +3108,14 @@ CREATE VIEW public.v_purchase_trip_summary AS
             sum(b.total) FILTER (WHERE ((b.payment_terms)::text = 'CREDITO'::text)) AS credit_total
            FROM (public.purchase_invoice pi
              JOIN public.v_purchase_invoice_balance b ON ((b.purchase_invoice_id = pi.id)))
-          WHERE (pi.purchase_trip_id = t.id)) inv ON (true))
+          WHERE ((pi.purchase_trip_id = t.id) AND (pi.voided_at IS NULL))) inv ON (true))
      LEFT JOIN LATERAL ( SELECT sum(
                 CASE
                     WHEN ((sp.currency)::text = 'USD'::text) THEN round((sp.amount * sp.exchange_rate), 2)
                     ELSE sp.amount
                 END) AS paid_from_trip
            FROM public.supplier_payment sp
-          WHERE (sp.purchase_trip_id = t.id)) pp ON (true))
+          WHERE ((sp.purchase_trip_id = t.id) AND (sp.voided_at IS NULL))) pp ON (true))
      LEFT JOIN LATERAL ( SELECT sum(e.amount) AS expenses,
             count(*) AS expense_lines
            FROM public.purchase_trip_expense e
@@ -2852,7 +3151,7 @@ CREATE VIEW public.v_supplier_balance AS
                     ELSE sp.amount
                 END), (0)::numeric) AS paid
            FROM public.supplier_payment sp
-          WHERE ((sp.supplier_id = s.id) AND (sp.purchase_invoice_id IS NULL))) op)
+          WHERE ((sp.supplier_id = s.id) AND (sp.purchase_invoice_id IS NULL) AND (sp.voided_at IS NULL))) op)
      CROSS JOIN LATERAL ( SELECT COALESCE(sum(b.balance), (0)::numeric) AS balance,
             COALESCE(sum(b.balance) FILTER (WHERE (b.days_overdue > 0)), (0)::numeric) AS overdue
            FROM public.v_purchase_invoice_balance b
@@ -2898,6 +3197,13 @@ ALTER TABLE ONLY public.app_session ALTER COLUMN id SET DEFAULT nextval('public.
 --
 
 ALTER TABLE ONLY public.app_user ALTER COLUMN id SET DEFAULT nextval('public.app_user_id_seq'::regclass);
+
+
+--
+-- Name: cash_injection id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cash_injection ALTER COLUMN id SET DEFAULT nextval('public.cash_injection_id_seq'::regclass);
 
 
 --
@@ -3209,6 +3515,14 @@ ALTER TABLE ONLY public.warranty_claim ALTER COLUMN id SET DEFAULT nextval('publ
 
 
 --
+-- Name: _prisma_migrations _prisma_migrations_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public._prisma_migrations
+    ADD CONSTRAINT _prisma_migrations_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: sale_invoice_line ck_sale_invoice_line_labor_service_type; Type: CHECK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3225,6 +3539,14 @@ ALTER TABLE ONLY public.additional_fault
 
 
 --
+-- Name: app_logo pk_app_logo; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.app_logo
+    ADD CONSTRAINT pk_app_logo PRIMARY KEY (id);
+
+
+--
 -- Name: app_session pk_app_session; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3233,11 +3555,27 @@ ALTER TABLE ONLY public.app_session
 
 
 --
+-- Name: app_setting pk_app_setting; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.app_setting
+    ADD CONSTRAINT pk_app_setting PRIMARY KEY (key);
+
+
+--
 -- Name: app_user pk_app_user; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.app_user
     ADD CONSTRAINT pk_app_user PRIMARY KEY (id);
+
+
+--
+-- Name: cash_injection pk_cash_injection; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cash_injection
+    ADD CONSTRAINT pk_cash_injection PRIMARY KEY (id);
 
 
 --
@@ -3616,6 +3954,13 @@ CREATE INDEX ix_app_session_app_user_id ON public.app_session USING btree (app_u
 
 
 --
+-- Name: ix_cash_injection_created_at; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX ix_cash_injection_created_at ON public.cash_injection USING btree (created_at);
+
+
+--
 -- Name: ix_cash_session_change_cash_session_id; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -3850,7 +4195,7 @@ CREATE UNIQUE INDEX uq_motorcycle_brand_name ON public.motorcycle_brand USING bt
 -- Name: uq_motorcycle_chassis_number; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_motorcycle_chassis_number ON public.motorcycle USING btree (upper((chassis_number)::text));
+CREATE UNIQUE INDEX uq_motorcycle_chassis_number ON public.motorcycle USING btree (upper((chassis_number)::text)) WHERE (released_at IS NULL);
 
 
 --
@@ -3864,7 +4209,7 @@ CREATE UNIQUE INDEX uq_motorcycle_model_motorcycle_brand_id_name ON public.motor
 -- Name: uq_motorcycle_plate; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_motorcycle_plate ON public.motorcycle USING btree (upper((plate)::text));
+CREATE UNIQUE INDEX uq_motorcycle_plate ON public.motorcycle USING btree (upper((plate)::text)) WHERE (released_at IS NULL);
 
 
 --
@@ -3941,7 +4286,7 @@ CREATE UNIQUE INDEX uq_purchase_invoice_line_purchase_invoice_id_line_no ON publ
 -- Name: uq_purchase_invoice_supplier_id_invoice_number; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX uq_purchase_invoice_supplier_id_invoice_number ON public.purchase_invoice USING btree (supplier_id, invoice_number);
+CREATE UNIQUE INDEX uq_purchase_invoice_supplier_id_invoice_number ON public.purchase_invoice USING btree (supplier_id, invoice_number) WHERE (voided_at IS NULL);
 
 
 --
@@ -4099,6 +4444,13 @@ CREATE UNIQUE INDEX uq_warranty_claim_part_sale_invoice_id ON public.warranty_cl
 
 
 --
+-- Name: cash_injection tg_cash_injection_append_only; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tg_cash_injection_append_only BEFORE DELETE OR UPDATE ON public.cash_injection FOR EACH ROW EXECUTE FUNCTION public.fn_cash_injection_append_only();
+
+
+--
 -- Name: cash_session_change tg_cash_session_change_append_only; Type: TRIGGER; Schema: public; Owner: -
 --
 
@@ -4211,10 +4563,38 @@ CREATE CONSTRAINT TRIGGER tg_service_order_item_keep_one AFTER DELETE OR UPDATE 
 
 
 --
+-- Name: service_order tg_service_order_one_open_per_motorcycle; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tg_service_order_one_open_per_motorcycle BEFORE INSERT OR UPDATE OF motorcycle_id ON public.service_order FOR EACH ROW EXECUTE FUNCTION public.fn_service_order_one_open_per_motorcycle();
+
+
+--
 -- Name: service_order_status_change tg_service_order_status_guard; Type: TRIGGER; Schema: public; Owner: -
 --
 
 CREATE TRIGGER tg_service_order_status_guard BEFORE INSERT ON public.service_order_status_change FOR EACH ROW EXECUTE FUNCTION public.fn_service_order_status_guard();
+
+
+--
+-- Name: staff tg_staff_commission_min; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tg_staff_commission_min BEFORE INSERT OR UPDATE OF commission_rate ON public.staff FOR EACH ROW EXECUTE FUNCTION public.fn_staff_commission_min();
+
+
+--
+-- Name: supplier_payment tg_supplier_payment_invoice_not_voided; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tg_supplier_payment_invoice_not_voided BEFORE INSERT ON public.supplier_payment FOR EACH ROW EXECUTE FUNCTION public.fn_purchase_invoice_not_voided();
+
+
+--
+-- Name: supplier_return tg_supplier_return_invoice_not_voided; Type: TRIGGER; Schema: public; Owner: -
+--
+
+CREATE TRIGGER tg_supplier_return_invoice_not_voided BEFORE INSERT ON public.supplier_return FOR EACH ROW EXECUTE FUNCTION public.fn_purchase_invoice_not_voided();
 
 
 --
@@ -4226,11 +4606,27 @@ ALTER TABLE ONLY public.additional_fault
 
 
 --
+-- Name: app_logo fk_app_logo_updated_by_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.app_logo
+    ADD CONSTRAINT fk_app_logo_updated_by_user_id FOREIGN KEY (updated_by_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
 -- Name: app_session fk_app_session_app_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.app_session
     ADD CONSTRAINT fk_app_session_app_user_id FOREIGN KEY (app_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
+-- Name: app_setting fk_app_setting_updated_by_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.app_setting
+    ADD CONSTRAINT fk_app_setting_updated_by_user_id FOREIGN KEY (updated_by_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
 
 
 --
@@ -4247,6 +4643,22 @@ ALTER TABLE ONLY public.app_user
 
 ALTER TABLE ONLY public.app_user
     ADD CONSTRAINT fk_app_user_staff_id FOREIGN KEY (staff_id) REFERENCES public.staff(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
+-- Name: cash_injection fk_cash_injection_authorized_by_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cash_injection
+    ADD CONSTRAINT fk_cash_injection_authorized_by_user_id FOREIGN KEY (authorized_by_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
+-- Name: cash_injection fk_cash_injection_registered_by_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.cash_injection
+    ADD CONSTRAINT fk_cash_injection_registered_by_user_id FOREIGN KEY (registered_by_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
 
 
 --
@@ -4567,6 +4979,14 @@ ALTER TABLE ONLY public.purchase_invoice
 
 ALTER TABLE ONLY public.purchase_invoice
     ADD CONSTRAINT fk_purchase_invoice_supplier_id FOREIGN KEY (supplier_id) REFERENCES public.supplier(id) ON UPDATE CASCADE ON DELETE RESTRICT;
+
+
+--
+-- Name: purchase_invoice fk_purchase_invoice_voided_by_user_id; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.purchase_invoice
+    ADD CONSTRAINT fk_purchase_invoice_voided_by_user_id FOREIGN KEY (voided_by_user_id) REFERENCES public.app_user(id) ON UPDATE CASCADE ON DELETE RESTRICT;
 
 
 --
