@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 
 import { ProductForm } from "~/app/_components/product-form";
 import { Alert, Badge, Button, cx, Dialog, SearchField, Select } from "~/app/_components/ui";
+import { lowStockRange, useLowStock } from "~/app/_components/use-settings";
 import { errorMessage } from "~/lib/errors";
 import { money } from "~/lib/format";
 import { useDebounced } from "~/lib/use-debounced";
@@ -25,7 +26,8 @@ export type ProductFilterState = Omit<ProductQuery, "q" | "limit" | "offset">;
 
 export const EMPTY_PRODUCT_FILTERS: ProductFilterState = { sort: "relevancia" };
 
-const STOCK_LABELS = { disponible: "Con existencias", poco: "Poco stock (1–2)", agotado: "Agotados" } as const;
+/** «Poco stock» = de 1 a N unidades, N en Ajustes → Inventario (DEC-070). */
+const stockLabels = (low: number) => ({ disponible: "Con existencias", poco: `Poco stock (${lowStockRange(low)})`, agotado: "Agotados" });
 const PRODUCT_SORT_LABELS = {
   relevancia: "Más parecidos / A-Z",
   nombre: "Nombre (A-Z)",
@@ -69,6 +71,7 @@ export function ProductFilterBar({
   onChange: (v: ProductFilterState) => void;
   showSupplier?: boolean;
 }) {
+  const low = useLowStock();
   const categories = api.admin.catalog.useQuery({ kind: "productCategory" });
   const brands = api.admin.catalog.useQuery({ kind: "productBrand" });
   const suppliers = api.purchasing.suppliers.useQuery(undefined, { enabled: showSupplier });
@@ -109,7 +112,7 @@ export function ProductFilterBar({
         onChange={(v) => set({ stock: (v || undefined) as ProductFilterState["stock"] })}
       >
         <option value="">Todas</option>
-        {Object.entries(STOCK_LABELS).map(([k, l]) => (
+        {Object.entries(stockLabels(low)).map(([k, l]) => (
           <option key={k} value={k}>
             {l}
           </option>
@@ -186,8 +189,9 @@ export function useProductSearch(text: string, filters: ProductFilterState, page
 }
 
 export function StockBadge({ stock }: { stock: number }) {
+  const low = useLowStock();
   if (stock === 0) return <Badge tone="red">Agotado</Badge>;
-  if (stock <= 2) return <Badge tone="amber">{stock} en stock</Badge>;
+  if (stock <= low) return <Badge tone="amber">{stock} en stock</Badge>;
   return <Badge>{stock} en stock</Badge>;
 }
 
@@ -252,6 +256,7 @@ function CatalogBody({
           ← Volver al catálogo
         </Button>
         <ProductForm
+          onCancel={() => setCreating(false)}
           withInitialStock={!allowCreate}
           initialName={text}
           onDone={async (p) => {

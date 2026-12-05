@@ -253,7 +253,9 @@ dialog[open]::backdrop {
   }
 }
 
-/* Factura y recibos (DEC-053): hoja carta, sin fondos del tema. */
+/* Factura y recibos (DEC-053): hoja carta, sin fondos del tema. Es solo el valor
+   de partida: los comprobantes escriben su propia regla @page con el papel de
+   Ajustes → Impresión (DEC-072), que va después y gana. */
 @media print {
   @page {
     size: letter;

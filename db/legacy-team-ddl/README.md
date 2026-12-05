@@ -7,4 +7,4 @@ desde DEC-040 la única fuente del esquema son las migraciones de
 
 Se conservan como evidencia del trabajo de la clase (modelo relacional,
 normalización, restricciones). Los nombres y teléfonos del personal en
-`03_seed_demo.sql` se cambiaron por datos ficticios (prompt v2, §14).
+`03_seed_demo.sql` se cambiaron por datos ficticios (especificación v2, §14).

@@ -19,11 +19,11 @@ import { confirmDialog } from "~/app/_components/confirm";
 import { CustomerPicker, type Product, ProductPicker, type ProductPickerHandle } from "~/app/_components/pickers";
 import { PrintPrompt } from "~/app/_components/print-prompt";
 import { ServiceCatalogPicker } from "~/app/_components/service-catalog";
-import { cleanTerms, TermsForm } from "~/app/_components/terms-form";
-import { Alert, Badge, Button, Card, cx, Dialog, EmptyState, Input, Kbd, PageTitle } from "~/app/_components/ui";
-import { errorMessage } from "~/lib/errors";
-import { docNumber } from "~/lib/business";
-import { dec, formatDay, money } from "~/lib/format";
+import { cleanTerms, TermsForm, withTendered } from "~/app/_components/terms-form";
+import { Alert, Badge, Button, Card, cx, Dialog, EmptyState, Field, Input, Kbd, PageTitle } from "~/app/_components/ui";
+import { errorMessage, isWrongPassword } from "~/lib/errors";
+import { docNo, invoiceNo } from "~/lib/business";
+import { dec, formatDay, money, usdOf } from "~/lib/format";
 import { LABELS, type ServiceOrderStatus } from "~/server/domain/constants";
 import { api } from "~/trpc/react";
 
@@ -72,7 +72,7 @@ function Caja({ username, perms }: { username: string; perms: string[] }) {
   const t = useTabs(username);
   const searchRef = useRef<ProductPickerHandle>(null);
   const chargeRef = useRef<() => void>(() => undefined);
-  const [receipt, setReceipt] = useState<{ id: number; total: string; label: string } | null>(null);
+  const [receipt, setReceipt] = useState<{ id: number; total: string; label: string; credit: boolean } | null>(null);
   const [askPrint, setAskPrint] = useState(false);
   const [mounted, setMounted] = useState(false);
 
@@ -101,7 +101,12 @@ function Caja({ username, perms }: { username: string; perms: string[] }) {
 
   const onCharged = useCallback(
     (tab: Tab, invoiceId: number, total: string) => {
-      setReceipt({ id: invoiceId, total, label: tab.kind === "sale" ? `Venta ${tab.number}` : `Orden #${tab.orderId}` });
+      setReceipt({
+        id: invoiceId,
+        total,
+        label: tab.kind === "sale" ? `Venta ${tab.number}` : `Orden ${docNo("orden", tab.orderId)}`,
+        credit: tab.terms.paymentTerms === "CREDITO",
+      });
       setAskPrint(true);
       t.close(tab.id);
       setTimeout(() => searchRef.current?.focus(), 50);
@@ -180,17 +185,17 @@ function Caja({ username, perms }: { username: string; perms: string[] }) {
       {receipt && (
         <div className="mb-4">
           <Alert kind="ok">
-            {receipt.label} cobrada: {money(receipt.total)}.{" "}
+            {receipt.label} {receipt.credit ? "facturada al crédito" : "cobrada"}: {money(receipt.total)}.{" "}
             <Link className="font-medium underline" href={`/ventas/${receipt.id}`}>
-              Ver la factura N.º {docNumber(receipt.id)}
+              Ver la factura {invoiceNo(receipt)}
             </Link>
           </Alert>
         </div>
       )}
       <PrintPrompt
         open={askPrint && !!receipt}
-        title="Cobro registrado"
-        message={receipt ? `${receipt.label} cobrada: ${money(receipt.total)}. ¿El cliente quiere factura impresa?` : ""}
+        title={receipt?.credit ? "Factura al crédito registrada" : "Cobro registrado"}
+        message={receipt ? `${receipt.label} ${receipt.credit ? "facturada al crédito" : "cobrada"}: ${money(receipt.total)}. ¿El cliente quiere factura impresa?` : ""}
         printLabel="Imprimir factura"
         href={receipt ? `/imprimir/factura/${receipt.id}?imprimir=1` : ""}
         onClose={() => {
@@ -261,7 +266,7 @@ function PendingOrders({ onOpen }: { onOpen: (orderId: number, title: string, cu
                 >
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
-                      #{o.id} · {o.motorcycle.customer.name}
+                      {docNo("orden", o.id)} · {o.motorcycle.customer.name}
                     </span>
                     <span className="block truncate text-xs text-neutral-500">
                       {o.motorcycle.model.brand.name} {o.motorcycle.model.name} · {o.mechanic?.name ?? "sin mecánico"}
@@ -491,6 +496,7 @@ function ChargePanel({
   error,
   pending,
   disabled,
+  blockedReason,
   onCharge,
   cta,
   confirm,
@@ -501,22 +507,25 @@ function ChargePanel({
   error: unknown;
   pending: boolean;
   disabled: boolean;
+  /** Por qué no se puede cobrar todavía (se dice arriba del botón). */
+  blockedReason?: string | null;
   /** Opens the «Realizar cobro» confirmation (the invoice is only created there). */
   onCharge: () => void;
   cta: string;
   confirm: ConfirmProps;
 }) {
+  // Al crédito no se cobra: se FACTURA (Kenry, 23-nov). El botón dice lo que pasa.
+  const credit = confirm.terms.paymentTerms === "CREDITO";
+  const label = credit ? cta.replace(/^Cobrar/, "Facturar") : cta;
   return (
-    <Card title={title} className="lg:sticky lg:top-20">
+    <Card title={credit && title === "Cobro" ? "Facturar al crédito" : title} className="lg:sticky lg:top-20">
       <div className="space-y-4">
         {children}
-        <div className="flex items-end justify-between border-t border-dashed border-neutral-700 pt-4">
-          <span className="text-sm text-neutral-400">Total a cobrar</span>
-          <span className="font-display text-4xl font-semibold tracking-tight text-neutral-50 tabular-nums">{money(total)}</span>
-        </div>
+        <TotalLine label={credit ? "Total a facturar" : "Total a cobrar"} total={total} terms={confirm.terms} />
         <Alert>{error && !confirm.open ? errorMessage(error) : null}</Alert>
-        <Button className="h-12 w-full text-base" disabled={disabled || pending} onClick={onCharge}>
-          {cta} <Kbd>F9</Kbd>
+        {blockedReason && <p className="text-warn-fg text-sm">{blockedReason}</p>}
+        <Button className="h-12 w-full text-base" disabled={disabled || !!blockedReason || pending} onClick={onCharge}>
+          {label} <Kbd>F9</Kbd>
         </Button>
       </div>
       <ConfirmCharge {...confirm} total={total} pending={pending} error={error} />
@@ -524,10 +533,124 @@ function ChargePanel({
   );
 }
 
+/**
+ * Kenry, 23-nov: when the customer pays in dollars the screen shows the price IN
+ * DOLLARS, big, with the córdobas beside it, small. Without a valid exchange rate
+ * it says so instead of guessing.
+ */
+function usdPay(total: ReturnType<typeof dec>, terms: TermsDraft) {
+  if (terms.paymentTerms !== "CONTADO" || terms.payment?.currency !== "USD") return null;
+  return { usd: usdOf(total, terms.payment.exchangeRate), rate: terms.payment.exchangeRate };
+}
+
+function TotalLine({ label, total, terms, big = "text-4xl" }: { label: string; total: ReturnType<typeof dec>; terms: TermsDraft; big?: string }) {
+  const usd = usdPay(total, terms);
+  return (
+    <div className="flex items-end justify-between gap-3 border-t border-dashed border-neutral-700 pt-4">
+      <span className="text-sm text-neutral-400">
+        {label}
+        {usd && <span className="block text-xs">en dólares</span>}
+      </span>
+      {usd ? (
+        <span className="text-right">
+          {usd.usd ? (
+            <>
+              <span className={cx("font-display block font-semibold tracking-tight text-neutral-50 tabular-nums", big)}>{money(usd.usd, "USD")}</span>
+              <span className="block text-sm text-neutral-400 tabular-nums">
+                = {money(total)} · T/C {dec(usd.rate).toFixed(2)}
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="text-warn-fg block text-sm font-medium">Escriba el tipo de cambio para ver el total en dólares</span>
+              <span className="block text-sm text-neutral-400 tabular-nums">{money(total)}</span>
+            </>
+          )}
+        </span>
+      ) : (
+        <span className={cx("font-display font-semibold tracking-tight text-neutral-50 tabular-nums", big)}>{money(total)}</span>
+      )}
+    </div>
+  );
+}
+
+/**
+ * «¿Con cuánto paga?» → el vuelto. Solo en EFECTIVO (una transferencia no tiene vuelto).
+ * DEC-066: si paga en dólares, el vuelto se da en CÓRDOBAS (no circulan centavos de dólar);
+ * en dólares solo si es exacto (US$5, US$10). Cuando el vuelto sale en córdobas, lo
+ * entregado viaja al servidor (`tendered`) para que el arqueo lo descuente.
+ */
+function changeOf(total: ReturnType<typeof dec>, terms: TermsDraft, given: string, usdChange: boolean) {
+  const usd = usdPay(total, terms);
+  if (usd && !usd.usd) return null;
+  const due = usd ? usd.usd! : total;
+  const g = dec(given);
+  if (!g.gt(0)) return null;
+  const change = g.minus(due);
+  const changeNio = usd ? change.times(dec(usd.rate)).toDecimalPlaces(2) : change;
+  const whole = !!usd && change.gt(0) && change.isInteger();
+  const inUsd = whole && usdChange;
+  return {
+    usd: !!usd,
+    change,
+    changeNio,
+    whole,
+    inUsd,
+    /** Lo que se manda al servidor: solo dólares con vuelto en córdobas. */
+    tendered: usd && change.gt(0) && !inUsd ? g.toFixed(2) : undefined,
+  };
+}
+
+function ChangeHelper({
+  total,
+  terms,
+  given,
+  onGiven,
+  usdChange,
+  onUsdChange,
+}: {
+  total: ReturnType<typeof dec>;
+  terms: TermsDraft;
+  given: string;
+  onGiven: (v: string) => void;
+  usdChange: boolean;
+  onUsdChange: (v: boolean) => void;
+}) {
+  const usd = usdPay(total, terms);
+  if (usd && !usd.usd) return null;
+  const c = changeOf(total, terms, given, usdChange);
+  return (
+    <div className="mt-4 rounded-lg border border-neutral-800 p-3">
+      <Field label={`¿Con cuánto paga el cliente? (${usd ? "dólares" : "córdobas"}${usd ? "" : ", opcional"})`}>
+        <Input inputMode="decimal" placeholder={usd ? "US$" : "C$"} value={given} onChange={(e) => onGiven(e.target.value)} />
+      </Field>
+      {c &&
+        (c.change.gte(0) ? (
+          <>
+            <p className="mt-2 text-base">
+              Vuelto:{" "}
+              <span className="font-semibold tabular-nums">{c.usd && !c.inUsd ? `${money(c.changeNio)} en córdobas` : money(c.change, c.usd ? "USD" : "NIO")}</span>
+              {c.usd && !c.inUsd && c.change.gt(0) && <span className="text-neutral-400"> ({money(c.change, "USD")})</span>}
+            </p>
+            {c.whole && (
+              <label className="mt-1 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={usdChange} onChange={(e) => onUsdChange(e.target.checked)} /> Darle el vuelto en dólares
+              </label>
+            )}
+          </>
+        ) : (
+          <p className="text-bad-fg mt-2 text-sm">Faltan {money(c.change.abs(), c.usd ? "USD" : "NIO")}.</p>
+        ))}
+      {usd && !c && <p className="mt-2 text-xs text-neutral-500">Escríbalo para dar el vuelto en córdobas y que el arqueo cuadre.</p>}
+    </div>
+  );
+}
+
 type ConfirmProps = {
   open: boolean;
   onCancel: () => void;
-  onConfirm: () => void;
+  /** `tendered`: lo que entregó el cliente, cuando paga en dólares y se le da vuelto en córdobas (DEC-066). */
+  onConfirm: (cash: { tendered?: string }) => void;
   customer: string;
   terms: TermsDraft;
   items: number;
@@ -550,12 +673,23 @@ function ConfirmCharge({
 }: ConfirmProps & { total: ReturnType<typeof dec>; pending: boolean; error: unknown }) {
   const methods = api.admin.catalog.useQuery({ kind: "paymentMethod" });
   const method = methods.data?.find((m) => m.id === terms.payment?.paymentMethodId)?.name;
+  const isCash = method?.trim().toLowerCase() === "efectivo";
+  const [given, setGiven] = useState("");
+  const [usdChange, setUsdChange] = useState(false);
+  useEffect(() => {
+    if (open) {
+      setGiven("");
+      setUsdChange(false);
+    }
+  }, [open]);
+  const cash = terms.paymentTerms === "CONTADO" && isCash ? changeOf(total, terms, given, usdChange) : null;
+  const short = !!cash && cash.change.lt(0);
   const how =
     terms.paymentTerms === "CREDITO"
       ? `Crédito${terms.dueDate ? ` · vence ${formatDay(terms.dueDate)}` : ""}`
       : `Contado${method ? ` · ${method}` : ""}${terms.payment?.currency === "USD" ? " · en dólares" : ""}`;
   return (
-    <Dialog open={open} onClose={() => !pending && onCancel()} title="Realizar cobro">
+    <Dialog open={open} onClose={() => !pending && onCancel()} title={terms.paymentTerms === "CREDITO" ? "Facturar al crédito" : "Realizar cobro"}>
       <dl className="space-y-2 text-base">
         <div className="flex justify-between gap-4">
           <dt className="text-neutral-400">Cliente</dt>
@@ -569,11 +703,11 @@ function ConfirmCharge({
           <dt className="text-neutral-400">Líneas</dt>
           <dd className="text-right font-medium">{items}</dd>
         </div>
-        <div className="flex items-end justify-between gap-4 border-t border-dashed border-neutral-700 pt-3">
-          <dt className="text-neutral-400">Total</dt>
-          <dd className="font-display text-4xl font-semibold tabular-nums">{money(total)}</dd>
-        </div>
       </dl>
+      <TotalLine label="Total" total={total} terms={terms} />
+      {terms.paymentTerms === "CONTADO" && isCash && (
+        <ChangeHelper total={total} terms={terms} given={given} onGiven={setGiven} usdChange={usdChange} onUsdChange={setUsdChange} />
+      )}
       {error ? (
         <div className="mt-3">
           <Alert>{errorMessage(error)}</Alert>
@@ -583,8 +717,8 @@ function ConfirmCharge({
         <Button variant="secondary" className="h-11 px-5" disabled={pending} onClick={onCancel}>
           Cancelar
         </Button>
-        <Button autoFocus className="h-11 px-6" disabled={pending} onClick={onConfirm}>
-          {pending ? "Cobrando…" : "Cobrar"}
+        <Button autoFocus className="h-11 px-6" disabled={pending || short} onClick={() => onConfirm({ tendered: cash?.tendered })}>
+          {terms.paymentTerms === "CREDITO" ? (pending ? "Facturando…" : "Facturar") : pending ? "Cobrando…" : "Cobrar"}
         </Button>
       </div>
     </Dialog>
@@ -592,6 +726,15 @@ function ConfirmCharge({
 }
 
 const anyLowered = (lines: ProductLine[]) => lines.some(lowered);
+/**
+ * Kenry, 02-dic: «puedo agregar 50 estando en cero». La base nunca deja vender lo que
+ * no hay (CHECK ck_product_stock), pero la pantalla tiene que decirlo ANTES de cobrar.
+ */
+const overStock = (lines: ProductLine[]) => {
+  const over = lines.filter((l) => l.quantity > l.stock);
+  if (!over.length) return null;
+  return `No hay suficiente en stock: ${over.map((l) => `«${l.name}» (hay ${l.stock})`).join(", ")}. Baje la cantidad o quite el producto.`;
+};
 /** Only the agreed price travels, and only when lowered; the server recomputes everything. */
 const productInput = (lines: ProductLine[]) =>
   lines.map((l) => ({
@@ -610,6 +753,11 @@ function SaleTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: Tic
       void utils.reports.invalidate();
       onCharged(tab, r.id, r.total.toString());
     },
+    onError: (err) => {
+      // Clave del dueño equivocada: se vacía para escribirla de nuevo (Kenry, 05-dic).
+      const a = tab.terms.authorizer;
+      if (a?.password && isWrongPassword(err)) update({ terms: { ...tab.terms, authorizer: { ...a, password: "" } } });
+    },
   });
   const total = linesTotal(tab.lines);
   const needsAuthorization =
@@ -619,11 +767,12 @@ function SaleTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: Tic
 
   const [confirming, setConfirming] = useState(false);
   const charge = () => {
-    if (tab.lines.length === 0 || creditWithoutCustomer || create.isPending) return;
+    if (tab.lines.length === 0 || creditWithoutCustomer || create.isPending || overStock(tab.lines)) return;
     create.reset();
     setConfirming(true);
   };
-  const doCharge = () => create.mutate({ terms: cleanTerms(tab.terms, tab.customer?.id), lines: productInput(tab.lines) });
+  const doCharge = (cash: { tendered?: string }) =>
+    create.mutate({ terms: withTendered(cleanTerms(tab.terms, tab.customer?.id), cash.tendered), lines: productInput(tab.lines) });
   chargeRef.current = charge;
 
   return (
@@ -656,6 +805,7 @@ function SaleTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: Tic
         error={create.error}
         pending={create.isPending}
         disabled={tab.lines.length === 0 || creditWithoutCustomer}
+        blockedReason={overStock(tab.lines)}
         onCharge={charge}
         cta="Cobrar"
         confirm={{
@@ -698,6 +848,11 @@ function ServiceTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: 
       void utils.reports.invalidate();
       onCharged(tab, r.id, r.total.toString());
     },
+    onError: (err) => {
+      // Clave del dueño equivocada: se vacía para escribirla de nuevo (Kenry, 05-dic).
+      const a = tab.terms.authorizer;
+      if (a?.password && isWrongPassword(err)) update({ terms: { ...tab.terms, authorizer: { ...a, password: "" } } });
+    },
   });
   const accepted = order.data?.additionalFaults.filter((f) => f.decision === "ACEPTADA") ?? [];
   const pendingFaults = order.data?.additionalFaults.filter((f) => f.decision === "PENDIENTE") ?? [];
@@ -735,14 +890,14 @@ function ServiceTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: 
 
   const [confirming, setConfirming] = useState(false);
   const charge = () => {
-    if (empty || close.isPending || closed || untyped || unpriced.length > 0) return;
+    if (empty || close.isPending || closed || untyped || unpriced.length > 0 || overStock(tab.parts)) return;
     close.reset();
     setConfirming(true);
   };
-  const doCharge = () =>
+  const doCharge = (cash: { tendered?: string }) =>
     close.mutate({
       serviceOrderId: tab.orderId,
-      terms: cleanTerms(tab.terms, tab.customer?.id),
+      terms: withTendered(cleanTerms(tab.terms, tab.customer?.id), cash.tendered),
       labor: tab.labor.flatMap((l) => (l.serviceTypeId && l.price ? [{ serviceTypeId: l.serviceTypeId, description: l.description, price: l.price }] : [])),
       parts: productInput(tab.parts),
       externalCharges: tab.external.filter((x) => x.description && x.price).map(({ description, price }) => ({ description, price })),
@@ -891,6 +1046,7 @@ function ServiceTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: 
         error={close.error}
         pending={close.isPending}
         disabled={empty || !!closed || untyped || unpriced.length > 0}
+        blockedReason={overStock(tab.parts)}
         onCharge={charge}
         cta="Cobrar y entregar"
         confirm={{

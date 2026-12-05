@@ -27,3 +27,12 @@ export function fieldErrors(err: unknown): Record<string, string> {
   if (!zod) return {};
   return Object.fromEntries(Object.entries(zod.fieldErrors).map(([k, v]) => [k, (v ?? []).join(", ")]));
 }
+
+/**
+ * Kenry, 05-dic: si la contraseña estaba mal, el campo se vacía para escribirla
+ * de nuevo (antes había que borrarla a mano). Todos los mensajes del servidor
+ * por contraseña equivocada dicen «contraseña».
+ */
+export function isWrongPassword(err: unknown): boolean {
+  return /contraseña/i.test(errorMessage(err));
+}

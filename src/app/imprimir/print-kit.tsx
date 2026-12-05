@@ -1,13 +1,17 @@
 "use client";
 
-import { type ReactNode, useEffect, useRef } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { PRINT_MESSAGE, type PrintMessage } from "~/app/_components/print-frame";
-import { BUSINESS } from "~/lib/business";
+import { pageCss, usePrinting } from "~/app/imprimir/print-settings";
 
 /**
  * Pieces shared by the printable documents (DEC-053). Fixed colors (hex), never
  * the theme's `neutral-*`, so the paper looks the same in light and dark mode.
+ *
+ * DEC-072: the paper (width, length, margins, font size) and what is shown come
+ * from Ajustes → Impresión. Below 120 mm wide (58/80 mm thermal rolls) the same
+ * pieces are laid out as a ticket: one column, centered header.
  */
 
 /** Toolbar over the sheet; it does not print. */
@@ -61,38 +65,108 @@ export function useAutoPrint(ready: boolean, error?: string | null) {
   }, [ready, error]);
 }
 
-/** A letter-size sheet. */
+const PX_TO_MM = 25.4 / 96;
+
+/**
+ * The sheet, as wide as the paper and with its margins, so the screen shows what
+ * comes out of the printer. It also writes the @page rule of the document.
+ */
 export function Sheet({ children }: { children: ReactNode }) {
+  const { print, narrow } = usePrinting();
+  const ref = useRef<HTMLElement>(null);
+  const [measuredMm, setMeasuredMm] = useState<number | null>(null);
+  useEffect(() => {
+    const el = ref.current;
+    if (print.largoMm !== null || !el) return;
+    // Roll paper: the page is as long as the receipt (plus a little to tear it off).
+    const measure = () => setMeasuredMm(Math.ceil(el.scrollHeight * PX_TO_MM) + 4);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [print.largoMm]);
+
   return (
-    <article className="print-sheet mx-auto flex min-h-[1000px] max-w-[816px] flex-col bg-white px-12 py-10 text-[13px] leading-snug shadow-md print:min-h-0 print:max-w-none print:p-0 print:shadow-none">
-      {children}
-    </article>
+    <>
+      <style>{pageCss(print, measuredMm)}</style>
+      <article
+        ref={ref}
+        className={`print-sheet mx-auto flex flex-col bg-white leading-snug shadow-md print:shadow-none ${narrow ? "text-[0.75rem]" : "text-[0.8125rem]"}`}
+        style={{ width: `${print.anchoMm}mm`, padding: `${print.margenMm}mm`, minHeight: print.largoMm ? `${print.largoMm}mm` : undefined }}
+      >
+        {children}
+      </article>
+    </>
   );
 }
 
-/** Business header with the document box on the right. */
+/** The logo of Ajustes or, on a letter sheet without one, the «MR» mark as before. */
+function Logo({ narrow, logo }: { narrow: boolean; logo: string | null }) {
+  if (logo) {
+    return (
+      // A data: URL from the database (DEC-071): next/image adds nothing here.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={logo} alt="Logo del negocio" className={narrow ? "mx-auto mb-1 max-h-16 max-w-[70%] object-contain" : "h-14 w-auto max-w-40 shrink-0 object-contain"} />
+    );
+  }
+  if (narrow) return null;
+  return (
+    <div aria-hidden="true" className="grid h-14 w-14 shrink-0 place-items-center rounded-md bg-[#c8202a] font-display text-xl font-bold text-white">
+      MR
+    </div>
+  );
+}
+
+/** Business header with the document box on the right (or below, on a ticket). */
 export function SheetHeader({ title, number, rows }: { title: string; number: string; rows: [string, ReactNode][] }) {
+  const { business: b, print, logo, narrow } = usePrinting();
+  const v = print.ver;
+  const businessLines = (
+    <div className={narrow ? "text-center" : undefined}>
+      {v.nombre && b.nombre && (
+        <p className={`font-display leading-tight font-bold tracking-tight uppercase ${narrow ? "text-base" : "text-2xl"}`}>{b.nombre}</p>
+      )}
+      {v.nombre && b.descripcion && <p className="text-[#444]">{b.descripcion}</p>}
+      {v.direccion && b.direccion && <p className="text-[#444]">{b.direccion}</p>}
+      {v.telefonos && b.telefonos && <p className="font-medium">Tel. {b.telefonos}</p>}
+    </div>
+  );
+
+  if (narrow) {
+    return (
+      <header className="border-b-2 border-dashed border-[#111] pb-2">
+        {v.logo && <Logo narrow logo={logo} />}
+        {businessLines}
+        <div className="mt-2 border-y border-[#111] py-1 text-center">
+          <p className="font-display font-bold tracking-wider uppercase">{title}</p>
+          <p className="text-base font-bold tabular-nums">N.º {number}</p>
+        </div>
+        <dl className="mt-1">
+          {rows.map(([k, val]) => (
+            <div key={k} className="flex justify-between gap-2">
+              <dt className="text-[#555]">{k}</dt>
+              <dd className="text-right font-medium">{val}</dd>
+            </div>
+          ))}
+        </dl>
+      </header>
+    );
+  }
+
   return (
     <header className="flex items-start justify-between gap-6 border-b-2 border-[#111] pb-4">
       <div className="flex items-start gap-3">
-        <div aria-hidden="true" className="grid h-14 w-14 shrink-0 place-items-center rounded-md bg-[#c8202a] font-display text-xl font-bold text-white">
-          MR
-        </div>
-        <div>
-          <p className="font-display text-2xl leading-tight font-bold tracking-tight uppercase">{BUSINESS.name}</p>
-          <p className="text-[#444]">{BUSINESS.tagline}</p>
-          <p className="text-[#444]">{BUSINESS.address}</p>
-          <p className="font-medium">Tel. {BUSINESS.phone}</p>
-        </div>
+        {v.logo && <Logo narrow={false} logo={logo} />}
+        {businessLines}
       </div>
       <div className="min-w-52 rounded-md border-2 border-[#111] text-center">
         <p className="bg-[#111] px-3 py-1 font-display text-lg font-bold tracking-widest text-white uppercase">{title}</p>
         <p className="px-3 pt-1 text-xl font-bold tabular-nums">N.º {number}</p>
         <dl className="px-3 pb-2 text-left text-xs">
-          {rows.map(([k, v]) => (
+          {rows.map(([k, val]) => (
             <div key={k} className="flex justify-between gap-3">
               <dt className="text-[#555]">{k}</dt>
-              <dd className="text-right font-medium">{v}</dd>
+              <dd className="text-right font-medium">{val}</dd>
             </div>
           ))}
         </dl>
@@ -103,11 +177,13 @@ export function SheetHeader({ title, number, rows }: { title: string; number: st
 
 /** Label/value block (customer, motorcycle…). */
 export function InfoGrid({ items }: { items: [string, ReactNode][] }) {
+  const { narrow } = usePrinting();
+  if (items.length === 0) return null;
   return (
-    <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-1 rounded-md border border-[#c9ced5] px-4 py-3">
+    <dl className={narrow ? "mt-2 border-b border-dashed border-[#111] pb-2" : "mt-4 grid grid-cols-2 gap-x-6 gap-y-1 rounded-md border border-[#c9ced5] px-4 py-3"}>
       {items.map(([k, v]) => (
         <div key={k} className="flex gap-2">
-          <dt className="w-24 shrink-0 text-[#555]">{k}</dt>
+          <dt className={narrow ? "shrink-0 text-[#555]" : "w-24 shrink-0 text-[#555]"}>{k}{narrow ? ":" : ""}</dt>
           <dd className="font-medium">{v}</dd>
         </div>
       ))}
@@ -116,8 +192,9 @@ export function InfoGrid({ items }: { items: [string, ReactNode][] }) {
 }
 
 export function Signatures({ left, right }: { left: string; right: string }) {
+  const { narrow } = usePrinting();
   return (
-    <div className="mt-16 grid grid-cols-2 gap-16 text-center text-xs text-[#444]">
+    <div className={narrow ? "mt-10 grid grid-cols-1 gap-10 text-center text-xs text-[#444]" : "mt-16 grid grid-cols-2 gap-16 text-center text-xs text-[#444]"}>
       <p className="border-t border-[#111] pt-1">{left}</p>
       <p className="border-t border-[#111] pt-1">{right}</p>
     </div>
@@ -125,10 +202,11 @@ export function Signatures({ left, right }: { left: string; right: string }) {
 }
 
 export function SheetFooter({ children }: { children?: ReactNode }) {
+  const { business, print, narrow } = usePrinting();
   return (
-    <footer className="mt-auto border-t border-[#c9ced5] pt-3 text-center text-xs text-[#555]">
+    <footer className={`mt-auto border-t border-[#c9ced5] text-center text-xs text-[#555] ${narrow ? "pt-2" : "pt-3"}`}>
       {children}
-      <p className="font-medium text-[#111]">{BUSINESS.thanks}</p>
+      {print.ver.pie && business.mensajePie && <p className="font-medium text-[#111]">{business.mensajePie}</p>}
     </footer>
   );
 }

@@ -4,6 +4,7 @@ import { useEffect } from "react";
 
 import { type TermsDraft } from "~/app/(app)/ventas/tabs-store";
 import { Field, Input, Segmented, Select } from "~/app/_components/ui";
+import { rememberRate, useSuggestedRate } from "~/lib/exchange-rate";
 import { addDaysISO, todayISO } from "~/lib/format";
 import { api, type RouterInputs } from "~/trpc/react";
 
@@ -27,6 +28,7 @@ export function TermsForm({
   creditBlockedReason?: string | null;
 }) {
   const methods = api.admin.catalog.useQuery({ kind: "paymentMethod" });
+  const suggestedRate = useSuggestedRate();
   const active = methods.data?.filter((m) => m.active) ?? [];
   const firstMethod = active[0]?.id;
   useEffect(() => {
@@ -71,7 +73,14 @@ export function TermsForm({
           <Field label="Moneda">
             <Select
               value={terms.payment.currency}
-              onChange={(e) => onChange({ ...terms, payment: { ...terms.payment!, currency: e.target.value as "NIO" | "USD" } })}
+              onChange={(e) => {
+                const currency = e.target.value as "NIO" | "USD";
+                // What was already typed in this sale; if nothing, the rate of the day
+                // from Ajustes (DEC-070) or the last one used at this computer.
+                const typed = terms.payment!.exchangeRate?.trim();
+                const exchangeRate = currency === "USD" ? [typed, suggestedRate()].find((v) => !!v) : undefined;
+                onChange({ ...terms, payment: { ...terms.payment!, currency, exchangeRate } });
+              }}
             >
               <option value="NIO">Córdobas</option>
               <option value="USD">Dólares</option>
@@ -82,7 +91,10 @@ export function TermsForm({
               <Input
                 inputMode="decimal"
                 value={terms.payment.exchangeRate ?? ""}
-                onChange={(e) => onChange({ ...terms, payment: { ...terms.payment!, exchangeRate: e.target.value } })}
+                onChange={(e) => {
+                  rememberRate(e.target.value);
+                  onChange({ ...terms, payment: { ...terms.payment!, exchangeRate: e.target.value } });
+                }}
               />
             </Field>
           )}
@@ -135,4 +147,9 @@ export function cleanTerms(t: Terms, customerId?: number): ApiTerms {
   return t.paymentTerms === "CONTADO"
     ? { paymentTerms: "CONTADO", payment: t.payment, customerId, authorizer }
     : { paymentTerms: "CREDITO", dueDate: t.dueDate, monthlyInterest: (t.monthlyInterest ?? "").trim() === "" ? "0" : t.monthlyInterest, customerId, authorizer };
+}
+
+/** DEC-066: agrega lo que entregó el cliente (pago en dólares con vuelto en córdobas). */
+export function withTendered(t: ApiTerms, tendered?: string): ApiTerms {
+  return t.paymentTerms === "CONTADO" && t.payment && tendered ? { ...t, payment: { ...t.payment, tendered } } : t;
 }

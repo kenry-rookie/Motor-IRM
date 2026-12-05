@@ -5,7 +5,10 @@ import { usePathname, useRouter } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ADMIN_OPTIONS, ADMIN_PERMISSIONS } from "~/app/(app)/admin/options";
+import { AJUSTES_OPTIONS, AJUSTES_PERMISSION } from "~/app/(app)/ajustes/options";
 import { ConfirmHost } from "~/app/_components/confirm";
+import { DrawerCoverHost } from "~/app/_components/drawer-cover";
+import { GlobalSearch, GlobalSearchButton } from "~/app/_components/global-search";
 import { ThemeToggle } from "~/app/_components/theme-toggle";
 import { BrandMark, cx } from "~/app/_components/ui";
 import { api } from "~/trpc/react";
@@ -160,6 +163,17 @@ const AREAS: {
     ),
   },
   {
+    href: "/comprobantes",
+    label: "Comprobantes",
+    permission: ["caja.arqueo", "reportes.ver", "caja.retiros"],
+    icon: (
+      <Icon>
+        <path d="M6 2h12v20l-3-2-3 2-3-2-3 2z" />
+        <path d="M9 7h6M9 11h6M9 15h4" />
+      </Icon>
+    ),
+  },
+  {
     href: "/pagos",
     label: "Pago a mecánicos",
     permission: "personal.ver",
@@ -186,6 +200,19 @@ const AREAS: {
       <Icon>
         <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3" />
         <path d="M1 14h6M9 8h6M17 16h6" />
+      </Icon>
+    ),
+  },
+  {
+    // DEC-070: los ajustes del negocio, solo para dueños.
+    href: "/ajustes",
+    label: "Ajustes",
+    permission: AJUSTES_PERMISSION,
+    children: AJUSTES_OPTIONS,
+    icon: (
+      <Icon>
+        <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+        <circle cx="12" cy="12" r="3" />
       </Icon>
     ),
   },
@@ -470,12 +497,18 @@ export function Shell({
             </Icon>
           </button>
 
-          <p className="font-display text-lg font-semibold tracking-wide">
-            {current?.label ?? "Motor IRM"}
+          <p className="font-display shrink-0 text-lg font-semibold tracking-wide">
+            {current?.label ?? (pathname.startsWith("/buscar") ? "Buscar" : "Motor IRM")}
           </p>
+
+          {/* Buscador general (Kenry, 23-nov): en todas las pantallas. */}
+          <div className="mx-auto flex min-w-0 flex-1 justify-center px-2">
+            {!pathname.startsWith("/buscar") && <GlobalSearch />}
+          </div>
 
           {/* Toggle de tema + cuenta */}
           <div className="ml-auto flex items-center gap-2">
+            <GlobalSearchButton />
             <ThemeToggle />
             <div ref={menuRef} className="relative">
               <button
@@ -546,6 +579,7 @@ export function Shell({
           {children}
         </main>
         <ConfirmHost />
+        <DrawerCoverHost />
       </div>
     </div>
   );

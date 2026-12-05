@@ -25,7 +25,7 @@ export default function InactiveProductsPage() {
   });
   return (
     <>
-      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Productos desactivados" }]} back={{ href: "/admin", label: "Volver a administración" }} />
+      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Productos desactivados" }]} back={{ href: "/admin", label: "Volver a Administración" }} />
       <PageTitle title="Productos desactivados" subtitle="No aparecen en Inventario, Caja ni Compras. Nada se borra: sus ventas y su kardex se conservan." />
       <Card>
         <SearchField className="mb-3 w-full max-w-xl" label="Buscar producto desactivado" placeholder="Nombre, marca o código…" value={text} onValue={setText} />

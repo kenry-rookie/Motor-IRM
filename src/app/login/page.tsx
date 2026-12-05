@@ -1,10 +1,10 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 
 import { Alert, BrandMark, Button, Field, Input } from "~/app/_components/ui";
-import { errorMessage } from "~/lib/errors";
+import { errorMessage, isWrongPassword } from "~/lib/errors";
 import { api } from "~/trpc/react";
 
 /** CLI-001 — Login. The session cookie is HttpOnly: JavaScript never sees the token. */
@@ -12,10 +12,18 @@ export default function LoginPage() {
   const router = useRouter();
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const passwordField = useRef<HTMLInputElement>(null);
   const login = api.auth.login.useMutation({
     onSuccess: () => {
       router.replace("/");
       router.refresh();
+    },
+    onError: (err) => {
+      // Contraseña mala: se vacía y el cursor vuelve a ella (Kenry, 05-dic).
+      if (isWrongPassword(err)) {
+        setPassword("");
+        passwordField.current?.focus();
+      }
     },
   });
 
@@ -45,10 +53,18 @@ export default function LoginPage() {
             autoComplete="username"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
+            onKeyDown={(e) => {
+              // Enter en el usuario pasa a la contraseña (Enter en la contraseña entra).
+              if (e.key === "Enter") {
+                e.preventDefault();
+                passwordField.current?.focus();
+              }
+            }}
           />
         </Field>
         <Field label="Contraseña">
           <Input
+            ref={passwordField}
             type="password"
             autoComplete="current-password"
             value={password}

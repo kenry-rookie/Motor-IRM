@@ -65,6 +65,8 @@ const MESSAGES: Record<string, string> = {
   tg_service_order_responsible_can_repair: "Esa persona no está activa o no repara motos; elija otro responsable.",
   tg_service_order_owner_no_commission: "Un dueño no cobra comisión: la orden queda sin porcentaje.",
   tg_service_order_status_closed: "La orden ya está entregada o cancelada: no cambia de estado.",
+  tg_service_order_one_open_per_motorcycle: "Esa moto ya está en el taller: búsquela en el tablero en vez de recibirla otra vez.",
+  tg_service_order_motorcycle_released: "Esa moto ya no es de ese cliente (la vendió). Regístrela con su dueño nuevo.",
   tg_service_order_cancel_finished: "Una orden terminada no se puede cancelar: el trabajo ya se hizo. Cóbrela en caja.",
   ck_staff_owner_no_commission: "Un dueño no cobra comisión; deje el porcentaje vacío.",
   ck_staff_kind: "El tipo de persona debe ser Dueño, Mecánico o Encargado.",
@@ -83,6 +85,16 @@ const MESSAGES: Record<string, string> = {
   uq_purchase_invoice_supplier_id_invoice_number: "Ese proveedor ya tiene una factura con ese número.",
   ck_purchase_invoice_due_date: "Una compra al crédito necesita vencimiento (y no puede ser antes de la compra).",
   fk_supplier_return_line_purchase_invoice_line: "La línea devuelta no es de esa factura de compra.",
+  // Migración 9h (DEC-066 a DEC-069)
+  ck_customer_payment_change: "El vuelto en córdobas solo aplica a un pago en dólares con un billete mayor que lo que se cobra.",
+  ck_cash_injection_amount: "El aporte a la caja debe ser mayor que 0.",
+  ck_cash_injection_other_notes: "Escriba de dónde salió el dinero que se puso en la caja.",
+  tg_cash_injection_append_only: "Un aporte a la caja no se modifica ni se borra.",
+  ck_purchase_invoice_void: "Para anular la compra escriba el motivo (al menos 5 letras).",
+  tg_purchase_invoice_voided: "La compra está anulada: no recibe pagos ni devoluciones.",
+  ck_staff_full_rate: "Solo un mecánico puede ir «al 100 %», y entonces no lleva porcentaje.",
+  ck_staff_mechanic_pay: "Un mecánico necesita su porcentaje de comisión o ir «al 100 %».",
+  tg_staff_commission_min: "El porcentaje es menor que la comisión mínima (se cambia en Ajustes).",
 };
 
 type DbLikeError = { name?: string; code?: string; message?: string; meta?: Record<string, unknown> };
@@ -105,6 +117,7 @@ const UNIQUE_BY_MODEL: Record<string, string> = {
   ReturnReason: "uq_return_reason_name",
   CashWithdrawalReason: "uq_cash_withdrawal_reason_name",
   Discount: "uq_discount_name",
+  PurchaseInvoice: "uq_purchase_invoice_supplier_id_invoice_number",
 };
 
 function constraintName(err: DbLikeError): string | null {

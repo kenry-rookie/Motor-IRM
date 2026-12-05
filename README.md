@@ -1,165 +1,152 @@
 # Motor IRM
 
----
-**Motor IRM** es un software orientado a la administración de un negocio de motocicletas.
+**Motor IRM** (*Inventory & Repair Management*) es el sistema de administración de un negocio de motos en Nicaragua que
+**vende repuestos, accesorios y lubricantes** y **repara motos en su taller**.
 
-El negocio combina la venta de repuestos, accesorios y lubricantes, además de la prestación de servicios mecánicos. Su operación depende principalmente de la experiencia y memoria de sus propietarios. Actualmente, gran parte de la información relacionada con compras, ventas, inventario, créditos, reparaciones, pagos y administración se maneja mediante procesos manuales, notas en el teléfono y conocimiento personal.
+Antes, casi todo vivía en la memoria de los dueños, en cuadernos y en notas del teléfono. El propósito del sistema es
+**pasar de un negocio administrado con memoria a uno administrado con información confiable, sin perder la rapidez**
+con que trabajan hoy: los dueños venden, asignan mecánico y cobran al momento, y no están pegados a la computadora.
 
-El propósito de Motor IRM es **transformar un negocio administrado mediante experiencia y memoria en un negocio administrado mediante información confiable**, manteniendo la rapidez y simplicidad que caracterizan su forma actual de trabajar.
-
----
-## **Estado del proyecto**
-
-El estado vive en las **propiedades** de esta nota (`stage`, `next`) y el detalle en el [[010 - Development - MIRM|Development]].
+Corre **en la computadora del negocio** (sin servidor en internet), se abre con un ícono en el Escritorio como un programa
+más y está pensado para personas con poca experiencia con computadoras: botones grandes, mouse primero, atajos de teclado opcionales.
 
 ---
-## Objetivos
 
- **De análisis y diseño**
+## Qué hace
 
-- Identificar el flujo de trabajo del negocio.
-- Reconocer y formalizar las reglas de negocio para mejorar el control de los datos.
-- Realizar un modelado de datos coherente que sirva de base al software.
+| Área | En pocas palabras |
+| --- | --- |
+| **Caja** | Vender en mostrador con varias cuentas abiertas, código de barras, contado o crédito, córdobas o dólares (vuelto en córdobas), comprobante impreso |
+| **Taller** | Recibir la moto (cliente y moto nuevos en el mismo paso), tablero por estado, un responsable por moto, fallas adicionales, cerrar y cobrar, garantías |
+| **Inventario** | Productos con kardex: las existencias solo cambian con movimientos; búsqueda que tolera errores de escritura |
+| **Clientes y abonos** | Estado de cuenta, abonos repartidos entre deudas, recibo de abono, deudas de antes del sistema |
+| **Compras** | Ingreso de mercadería con el último costo por proveedor, viajes de compra a Managua, pagos y devoluciones a proveedores |
+| **Apertura y cierre** | Una caja por día: cuánto *debería* haber en la gaveta, conteo, sobrante/faltante, correcciones con bitácora |
+| **Retiros y comprobantes** | Todo el dinero que entra o sale, con número de documento y detalle |
+| **Pago a mecánicos** | Comisión sobre la mano de obra, adelantos y pago del periodo trabajado |
+| **Resumen** | Lo que necesita atención hoy, ventas, ganancia del taller y de productos, deudas |
+| **Administración y Ajustes** | Personas, catálogos, usuarios, permisos por perfil, datos del negocio, impresión y logo (solo dueños) |
 
-**Del sistema**
+Detalle de cada pantalla y sus reglas: **[docs/modules.md](docs/modules.md)**.
 
-- Centralizar la administración de ventas, inventario, créditos y reparaciones.
-- Reducir el tiempo que los propietarios dedican a tareas administrativas.
-- Mantener la velocidad con la que opera actualmente el negocio.
-- Preservar la integridad y fiabilidad de la información ante futuras actualizaciones y necesidades.
+## Cómo funciona (en una imagen)
 
-**Del proyecto**
+```
+Ventana "Motor IRM" ──► Next.js (pantallas React + API tRPC) ──► PostgreSQL
+                          · valida con Zod y permisos por perfil      · CHECK, FK, triggers
+                          · reglas en src/server/domain               · vistas de saldos y dinero
+                          · todo en una transacción                   · zona America/Managua
+```
 
-- Desarrollar el software a partir del modelado de datos definido.
+Principios que se repiten en todo el código:
 
----
-## **Tecnologías**
+- **Nada se borra.** Facturas, compras, retiros y cajas se *anulan* o *corrigen* con motivo y quedan en su bitácora.
+- **Las reglas importantes se revisan dos veces:** en la API (mensaje claro) y en la base (nadie se las salta).
+- **Lo derivado se calcula, no se guarda:** saldos, comisiones y el dinero de la gaveta salen de vistas SQL. Las existencias las mantiene un trigger a partir del kardex.
+- **El dinero nunca es un número de JavaScript:** `Decimal` de punta a punta; los saldos se expresan en córdobas.
+- **El servidor no confía en la pantalla:** precios y totales se recalculan; quién hizo cada cosa se toma de la sesión.
 
-### Definidas
+Más en **[docs/architecture.md](docs/architecture.md)**.
 
-- PostgreSQL — Sistema gestor de base de datos.
-- Aplicación **web** (asignado por el docente).
-- **T3 Stack** — Next.js (App Router) + React + TypeScript + Tailwind CSS.
-- **tRPC** — contrato tipado de extremo a extremo entre cliente y API (sin escribir tipos a mano).
-- **Prisma ORM** — acceso a datos y migraciones.
+## Tecnologías
 
-### Por definir
+**T3 Stack**: Next.js 15 (App Router) · React 19 · TypeScript · tRPC 11 · Prisma 6 · Zod · Tailwind CSS 4 ·
+**PostgreSQL 17** · Vitest. Autenticación propia (usuario y contraseña con scrypt, sesión en `app_session`, permisos por perfil).
 
-- Autenticación (las tablas `app_user`, `role`, `permission` ya existen).
-- Herramientas de despliegue.
-- Infraestructura y alojamiento.
+## Empezar (desarrollo)
 
----
-## Desarrollo
-
-### Requisitos
-
-- **Node.js 20+** y npm.
-- **Docker Desktop** abierto (la base de datos corre en un contenedor; no hace falta instalar PostgreSQL).
-
-### Primera vez
+Requisitos: **Node.js 20+** (en Windows, 22 LTS) y PostgreSQL 17 (con **Docker Desktop**, o instalado: Postgres.app en la Mac).
 
 ```bash
-npm install                 # librerías + genera el cliente de Prisma
-cp .env.example .env        # variables locales (la conexión ya apunta a Docker)
-npm run db:setup            # levanta PostgreSQL en Docker, crea las tablas y carga datos iniciales
-npm run dev                 # http://localhost:3000  → usuario: admin / clave: cambiar-esta-clave
+npm install                 # librerías + cliente de Prisma
+cp .env.example .env        # la conexión ya apunta a Docker (localhost:5433)
+npm run db:setup            # levanta PostgreSQL, crea las tablas y carga los datos iniciales
+npm run dev                 # http://localhost:3000  → usuario admin / clave cambiar-esta-clave
 ```
 
-Con `SEED_DEMO="true"` (por defecto en `.env.example`) también se cargan productos, clientes, mecánicos y el usuario `encargado` / `encargado123`.
+Con `SEED_DEMO="true"` (por defecto en `.env.example`) también hay productos, clientes, mecánicos y el usuario `encargado` / `encargado123`.
+Para ver el sistema «con un mes de trabajo»: `npm run db:demo-completo` (**borra** la base de desarrollo).
 
-### Base de datos en Docker
+Sin Docker, instalación en Windows y la app de escritorio de la Mac: **[docs/deployment.md](docs/deployment.md)**.
 
-`docker-compose.yml` define un solo servicio, `db` (PostgreSQL 17):
-
-| Dato | Valor |
-| --- | --- |
-| Host / puerto **desde la Mac** | `localhost:5433` (no 5432, para no chocar con un PostgreSQL instalado en la Mac) |
-| Usuario / contraseña | `motor_irm` / `motor_irm_dev` (solo desarrollo local) |
-| Base de desarrollo | `motor_irm` |
-| Base de pruebas | `motor_irm_test` (la crea `docker/postgres/init/` la primera vez) |
-| Zona horaria | `America/Managua` (DEC-038) |
-| Datos | volumen `motor-irm-pgdata`: sobreviven a apagar el contenedor |
-
-La API se conecta con `DATABASE_URL` de `.env`:
-
-```
-postgresql://motor_irm:motor_irm_dev@localhost:5433/motor_irm?schema=public
-```
-
-Para verla con DBeaver, pgAdmin o TablePlus usa esos mismos datos.
+## Comandos
 
 | Comando | Qué hace |
 | --- | --- |
-| `npm run db:up` | Enciende el contenedor (y espera a que esté listo) |
-| `npm run db:down` | Lo apaga; los datos se conservan |
-| `npm run db:migrate` | Aplica las migraciones pendientes (`prisma/migrations`) |
-| `npm run db:seed` | Roles, permisos, catálogos, usuario admin (y demo si `SEED_DEMO=true`) |
+| `npm run dev` | Servidor de desarrollo en `:3000` |
+| `npm test` | 78 pruebas de integración contra `motor_irm_test` (nunca toca la base de desarrollo) |
+| `npm run check` | Lint + typecheck |
+| `npm run build` | Compila para producción |
 | `npm run db:setup` | `db:up` + `db:migrate` + `db:seed` |
-| `npm run db:reset` | **Borra todos los datos** y vuelve a crear la base desde cero |
-| `npm run db:psql` | Consola SQL dentro del contenedor |
-| `npm run db:studio` | Prisma Studio (ver/editar datos en el navegador) |
-| `npm run db:logs` | Ver el log de PostgreSQL |
-| `npm test` | Pruebas de integración contra `motor_irm_test` (nunca toca `motor_irm`) |
+| `npm run db:up` / `db:down` | Enciende / apaga PostgreSQL en Docker (los datos se conservan) |
+| `npm run db:migrate` | Aplica migraciones pendientes (`prisma migrate deploy`) |
+| `npm run db:migrate:new -- --name x` | Crea una migración **sin aplicarla**, para revisarla |
+| `npm run db:seed` | Perfiles, permisos, catálogos, usuario dueño (y demo si `SEED_DEMO=true`) |
+| `npm run db:reset` | **Borra todo** y vuelve a crear la base (Docker) |
+| `npm run db:demo-completo` | **Borra todo** y carga la demo de un mes |
+| `npm run db:dump-schema` | Regenera `db/01_schema.sql` (copia legible del esquema) |
+| `npm run db:psql` / `db:studio` / `db:logs` | Consola SQL (Docker) / Prisma Studio / log de PostgreSQL |
+| `npm run app:install` / `app:start` / `app:stop` | App de escritorio en la Mac (puerto 3100) |
 
-### Cambios al esquema
+> **Nunca `prisma db push`.** Los CHECK, triggers y vistas solo existen en las migraciones SQL. Ver [docs/database.md](docs/database.md#cambiar-el-esquema).
 
-> **No usar `prisma db push`.** Los CHECK, los índices `lower()`/`upper()` y los
-> triggers de stock solo existen en las migraciones SQL; `db push` crea las tablas sin ellos.
-
-1. Editar `prisma/schema.prisma`.
-2. `npm run db:migrate:new -- --name <cambio>` genera la migración **sin aplicarla**.
-3. Revisar el SQL generado y agregar a mano los CHECK/índices/triggers que Prisma no expresa.
-4. `npm run db:migrate` y `npm test`.
-
-### Estructura
+## Estructura
 
 ```
-docker-compose.yml              # PostgreSQL local
-docker/postgres/init/           # scripts del primer arranque (crea la base de pruebas)
 prisma/
-  schema.prisma                 # modelo de datos (40 tablas)
-  migrations/0_init/            # SQL inicial + CHECKs + índices lower()/upper()
-  migrations/1_decisions_…/     # DEC-037 (orden con id propio), DEC-038 (zona horaria), DEC-039 (trigger de stock)
-  migrations/2_app_session/     # sesiones de inicio de sesión
-  seed.ts                       # datos iniciales
+  schema.prisma             modelo de datos para Prisma
+  migrations/               FUENTE DEL ESQUEMA: 0_init … 9i_business_settings (SQL revisado a mano)
+  seed.ts, demo-*.ts        datos iniciales y de demostración
 src/
-  app/                          # pantallas (Next.js App Router)
-    login/                      # inicio de sesión
-    (app)/                      # todo lo que requiere sesión: inicio, ventas, taller, inventario, clientes
+  app/                      pantallas (Next.js App Router)
+    login/                  inicio de sesión
+    (app)/                  todo lo que pide sesión: Resumen, Caja, Facturas, Taller, Inventario, Clientes,
+                            Compras, Retiros, Apertura y cierre, Comprobantes, Pagos, Administración, Ajustes, Buscar
+    imprimir/               comprobante de venta, recibo de abono y prueba de impresión
+    _components/            menú, buscadores, ventanas de confirmación, «no alcanza la gaveta»…
   server/
-    db.ts                       # cliente de Prisma
-    auth/                       # contraseñas (scrypt), sesiones, permisos
-    domain/                     # reglas compartidas: valores permitidos, dinero, inventario, facturación
-    api/
-      trpc.ts                   # contexto, protectedProcedure, permissionProcedure, errores
-      errors.ts                 # errores de PostgreSQL → mensajes en español
-      root.ts                   # router principal: un router por área
-      routers/                  # auth, admin, customer, inventory, sales, service, purchasing, staff, reports
-  trpc/                         # cliente tRPC (React y llamadas desde el servidor)
-  lib/                          # transformer (Decimal), formato de dinero/fechas, errores
-tests/                          # pruebas de integración (Vitest + PostgreSQL real)
-Documentation/                  # análisis y diseño
+    api/routers/            14 routers tRPC (uno por área)
+    api/trpc.ts             contexto, permisos, errores
+    auth/                   contraseñas, sesiones, catálogo de permisos y perfiles
+    domain/                 reglas del negocio compartidas (facturación, inventario, caja, saldos, ajustes…)
+  trpc/                     cliente tRPC
+  lib/                      formato de dinero y fechas, teléfonos, números de documento
+tests/                      pruebas de integración (Vitest + PostgreSQL real) y una prueba SQL
+scripts/
+  desktop/                  app de escritorio en la Mac
+  windows/                  instalación y mantenimiento en la PC del negocio (sin Docker)
+db/
+  01_schema.sql             esquema completo, GENERADO (no editar)
+  legacy-team-ddl/          DDL original del equipo, histórico
+docker-compose.yml          PostgreSQL de desarrollo
+docs/                       documentación técnica (cómo funciona el código)
+Documentation/              análisis y diseño: reglas del negocio, glosario, fuentes, etapas, decisiones DEC-001…073
 ```
 
----
-## App de escritorio (Mac)
+## Documentación
 
-Para usar el sistema sin `npm run dev` ni escribir direcciones en el navegador.
-
-**Una sola vez** (con Docker Desktop abierto):
-
-```bash
-npm run app:install      # compila la versión de producción y crea el ícono "Motor IRM" en el Escritorio
-```
-
-Después: **doble clic en "Motor IRM"**. El lanzador (`scripts/desktop/motor-irm.sh`) abre Docker si hace falta, levanta la base, aplica migraciones pendientes (`migrate deploy`, nunca borra datos), recompila si el código cambió y abre el sistema en su propia ventana (Chrome/Edge/Brave en modo app; si no hay, el navegador por defecto).
-
-| Comando | Qué hace |
+| Documento | Contenido |
 | --- | --- |
-| `npm run app:stop` | Detiene el servidor (la base sigue encendida) |
-| `npm run app:build` | Recompila a mano la versión de producción (`.next-prod/`) |
+| [docs/modules.md](docs/modules.md) | Cómo funciona cada área: flujos, reglas y permisos |
+| [docs/architecture.md](docs/architecture.md) | Capas, recorrido de una operación, seguridad, dinero y fechas |
+| [docs/database.md](docs/database.md) | Tablas, vistas, triggers, historial de migraciones, cómo cambiar el esquema |
+| [docs/api.md](docs/api.md) | Todos los procedimientos tRPC con su permiso; lista de permisos |
+| [docs/decisions.md](docs/decisions.md) | Índice de decisiones DEC-xxx y dónde viven en el código |
+| [docs/testing.md](docs/testing.md) | Cómo corren las pruebas y qué cubren |
+| [docs/deployment.md](docs/deployment.md) | Desarrollo, app de la Mac, PC Windows, variables de entorno, respaldos |
+| [scripts/windows/LEEME.md](scripts/windows/LEEME.md) | Guía de instalación en la PC del negocio |
+| [Documentation/](Documentation/) | El análisis y diseño: [reglas del negocio](Documentation/business-rules.md), [glosario](Documentation/glossary.md), entrevistas, etapas y las 73 decisiones |
 
-- Corre en `http://localhost:3100`; el puerto 3000 queda para `npm run dev`. Las dos versiones usan carpetas distintas (`.next` y `.next-prod`) y no se pisan.
-- Registro de errores: `~/Library/Logs/MotorIRM/servidor.log`.
-- Si `schema.prisma` cambia (nuevo `git pull`, otra rama): `npm run db:migrate && npx prisma generate`. Sin eso aparecen errores como *Unknown field* o *relation … does not exist*.
+`docs/` describe **lo que el código hace hoy** (si no coinciden, manda el código). `Documentation/` es la historia del análisis y diseño.
+
+## Estado
+
+- **Versión en desarrollo:** rama `feature/settings` (migración `9i`, Ajustes del negocio, 05-dic-2026).
+- **Entrega al negocio:** 10-dic-2026, en la PC Windows del negocio, sin Docker.
+- Pendiente con los dueños: confirmar los permisos de cada perfil y aplicar el interés por mora (respondido: 8 % cuando ellos lo decidan; hoy solo se estima). Ver [Documentation/questions.md](Documentation/questions.md).
+
+## Autoría
+
+Proyecto de **Kenry Lira** (Ingeniería en Computación, UNI), iniciado como proyecto de la clase de Bases de Datos con Devans y Gustavo
+(análisis, modelo conceptual y relacional). Gran parte del código fue escrito con asistencia de IA (Claude) a partir de las reglas
+del negocio levantadas con los dueños; las decisiones de diseño están registradas en `Documentation/` y `docs/decisions.md`.
