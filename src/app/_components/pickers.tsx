@@ -2,8 +2,8 @@
 
 import { forwardRef, type ReactNode, useId, useImperativeHandle, useRef, useState } from "react";
 
-import { ProductCatalogDialog } from "~/app/_components/catalog";
-import { Alert, Badge, Button, cx, Dialog, Field, Input, SearchField, Select } from "~/app/_components/ui";
+import { ProductCatalogDialog, StockBadge } from "~/app/_components/catalog";
+import { Alert, Button, cx, Dialog, Field, Input, SearchField, Select } from "~/app/_components/ui";
 import { docNo } from "~/lib/business";
 import { errorMessage } from "~/lib/errors";
 import { money } from "~/lib/format";
@@ -237,7 +237,7 @@ export const ProductPicker = forwardRef<
           </div>
           <div className="flex shrink-0 items-center gap-2">
             <span className="text-sm tabular-nums">{money(p.listPrice)}</span>
-            {p.stock > 0 ? <Badge tone={p.stock <= 2 ? "amber" : "neutral"}>{p.stock} en stock</Badge> : <Badge tone="red">Agotado</Badge>}
+            <StockBadge stock={p.stock} />
           </div>
         </div>
       )}

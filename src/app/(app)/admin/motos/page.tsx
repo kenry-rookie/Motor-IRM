@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { MergeDialog } from "~/app/(app)/admin/catalog-table";
 import { confirmDialog } from "~/app/_components/confirm";
-import { Alert, Badge, Button, Card, Dialog, Field, Input, PageTitle, SearchField, Select } from "~/app/_components/ui";
+import { Alert, BackBar, Badge, Button, Card, Dialog, Field, Input, PageTitle, SearchField, Select } from "~/app/_components/ui";
 import { errorMessage } from "~/lib/errors";
 import { api, type RouterOutputs } from "~/trpc/react";
 
@@ -52,6 +52,7 @@ export default function MotorcyclesPage() {
 
   return (
     <>
+      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Marcas y modelos de moto" }]} back={{ href: "/admin", label: "Volver a Administración" }} />
       <PageTitle title="Marcas y modelos de moto" subtitle="Lo que se elige al recibir una moto en el taller. Toque una marca o un modelo para corregirlo." />
       <Card>
         <div className="mb-4 flex flex-wrap gap-3">

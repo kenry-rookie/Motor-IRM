@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 
 import { Alert, Button, Dialog, Field, Input, Segmented } from "~/app/_components/ui";
 import { type DrawerShortEvent, onDrawerShort } from "~/lib/drawer-bus";
-import { errorMessage } from "~/lib/errors";
+import { errorMessage, isWrongPassword } from "~/lib/errors";
 import { money } from "~/lib/format";
 
 /**
@@ -53,6 +53,7 @@ export function DrawerCoverHost() {
     } catch (err) {
       // Si volvió a faltar (otra salida al mismo tiempo), el QueryClient ya abrió la ventana con los datos nuevos.
       setError(err);
+      if (isWrongPassword(err)) setF((v) => ({ ...v, password: "" }));
     } finally {
       setBusy(false);
     }

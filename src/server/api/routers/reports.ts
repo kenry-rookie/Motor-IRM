@@ -3,7 +3,7 @@ import { z } from "zod";
 import { fail } from "~/server/api/errors";
 import { createTRPCRouter, permissionProcedure, protectedProcedure } from "~/server/api/trpc";
 import { dayToDate, LABELS, MONEY_IN_KINDS, MONEY_OUT_KINDS, type MoneyKind, todayInManagua, zDay } from "~/server/domain/constants";
-import { LOW_STOCK } from "~/server/domain/search";
+import { lowStock as lowStockSetting } from "~/server/domain/settings";
 
 const nioFmt = new Intl.NumberFormat("es-NI", { style: "currency", currency: "NIO", minimumFractionDigits: 2 });
 const fmtNio = (v: string) => nioFmt.format(Number(v));
@@ -145,9 +145,10 @@ export const reportsRouter = createTRPCRouter({
     }
 
     if (can("inventario.ver")) {
+      const low = await lowStockSetting(ctx.db);
       const [st] = await ctx.db.$queryRaw<{ out: number; low: number }[]>`
         SELECT count(*) FILTER (WHERE stock = 0)::int AS out,
-               count(*) FILTER (WHERE stock BETWEEN 1 AND ${LOW_STOCK})::int AS low
+               count(*) FILTER (WHERE stock BETWEEN 1 AND ${low})::int AS low
           FROM product WHERE active`;
       const nOut = Number(st?.out ?? 0);
       const nLow = Number(st?.low ?? 0);
@@ -156,7 +157,7 @@ export const reportsRouter = createTRPCRouter({
           key: "poco-stock",
           tone: nOut > 0 ? "amber" : "info",
           title: nOut > 0 ? `${plural(nOut, "producto agotado", "productos agotados")}` : `${plural(nLow, "producto con poco stock", "productos con poco stock")}`,
-          detail: nOut > 0 && nLow > 0 ? `Y ${plural(nLow, "producto", "productos")} con 1 o 2 unidades.` : "Anótelos para el próximo viaje de compras.",
+          detail: nOut > 0 && nLow > 0 ? `Y ${plural(nLow, "producto", "productos")} con ${low === 1 ? "1 unidad" : `1 a ${low} unidades`}.` : "Anótelos para el próximo viaje de compras.",
           href: nOut > 0 ? "/inventario?stock=agotado" : "/inventario?stock=poco",
           action: "Ver cuáles",
         });
@@ -178,7 +179,8 @@ export const reportsRouter = createTRPCRouter({
         from: zDay,
         to: zDay,
         granularity: z.enum(["day", "week", "month"]).default("day"),
-        lowStockThreshold: z.number().int().min(0).default(2),
+        /** Sin valor: el «poco stock» de Ajustes (DEC-070). */
+        lowStockThreshold: z.number().int().min(0).optional(),
       }),
     )
     .query(async ({ ctx, input }) => {
@@ -454,7 +456,7 @@ export const reportsRouter = createTRPCRouter({
       const [orders] = await ctx.db.$queryRaw<{ open: number }[]>`
         SELECT count(*)::int AS open FROM v_service_order_status WHERE status NOT IN ('ENTREGADA', 'CANCELADA')`;
       const lowStock = await ctx.db.product.findMany({
-        where: { stock: { lte: input.lowStockThreshold }, active: true },
+        where: { stock: { lte: input.lowStockThreshold ?? (await lowStockSetting(ctx.db)) }, active: true },
         orderBy: { stock: "asc" },
         select: { id: true, name: true, stock: true, barcode: true },
         take: 50,

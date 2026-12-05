@@ -3,7 +3,7 @@
 import { useState } from "react";
 
 import { CatalogTable } from "~/app/(app)/admin/catalog-table";
-import { Alert, Button, Card, Input, PageTitle, Select } from "~/app/_components/ui";
+import { Alert, BackBar, Button, Card, Input, PageTitle, Select } from "~/app/_components/ui";
 import { errorMessage } from "~/lib/errors";
 import { api } from "~/trpc/react";
 
@@ -24,6 +24,7 @@ type Kind = (typeof CATALOGS)[number]["kind"];
 export default function CatalogsPage() {
   return (
     <>
+      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Otros catálogos" }]} back={{ href: "/admin", label: "Volver a Administración" }} />
       <PageTitle title="Otros catálogos" subtitle="Lo que aparece en las listas de las demás pantallas" />
       <Catalogs />
     </>

@@ -672,7 +672,7 @@ function PaymentForm({
             />
           </div>
           {currency === "USD" && (
-            <Field label="Tipo de cambio" hint="Córdobas por dólar (se recuerda el último)">
+            <Field label="Tipo de cambio" hint="Córdobas por dólar. Sale el del día (Ajustes); puede cambiarlo para este cobro.">
               <Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
             </Field>
           )}

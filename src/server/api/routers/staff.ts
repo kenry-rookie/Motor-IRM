@@ -96,23 +96,8 @@ export const staffRouter = createTRPCRouter({
       return input.id ? ctx.db.staff.update({ where: { id: input.id }, data }) : ctx.db.staff.create({ data });
     }),
 
-  /** DEC-069: la comisión mínima de Ajustes (para mostrarla y validar en el formulario). */
+  /** DEC-069: la comisión mínima de Ajustes (para mostrarla y validar en el formulario). Se cambia en Ajustes → Taller (DEC-070). */
   commissionMin: view.query(async ({ ctx }) => (await minCommission(ctx.db)).toFixed(4)),
-
-  /**
-   * Cambia la comisión mínima. Solo vale para lo que se guarde desde ahora: un
-   * mecánico que ya tenía menos conserva su porcentaje hasta que lo editen.
-   */
-  setCommissionMin: permissionProcedure("admin.usuarios")
-    .input(z.object({ rate: zRate }))
-    .mutation(({ ctx, input }) => {
-      if (D(input.rate).gte(1)) throw fail("La comisión mínima debe ser menor que 100 %.");
-      return ctx.db.appSetting.upsert({
-        where: { key: "comision_minima" },
-        create: { key: "comision_minima", value: D(input.rate).toFixed(4), updatedByUserId: ctx.user.id },
-        update: { value: D(input.rate).toFixed(4), updatedByUserId: ctx.user.id, updatedAt: new Date() },
-      });
-    }),
 
   /** What the mechanic has earned and not been paid yet, minus advances. */
   pending: view.input(z.object({ staffId: zId, until: zDay.optional() })).query(({ ctx, input }) =>

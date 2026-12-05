@@ -1,8 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useState } from "react";
 
-import { Alert, Badge, Button, Card, Dialog, Field, Input, PageTitle, PhoneInput, Select, Table } from "~/app/_components/ui";
+import { Alert, BackBar, Badge, Button, Card, Dialog, Field, Input, PageTitle, PhoneInput, Select, Table } from "~/app/_components/ui";
 import { errorMessage } from "~/lib/errors";
 import { LABELS, STAFF_KINDS, type StaffKind } from "~/server/domain/constants";
 import { api, type RouterOutputs } from "~/trpc/react";
@@ -11,9 +12,10 @@ export default function PeoplePage() {
   const me = api.auth.me.useQuery();
   return (
     <>
+      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Personas del negocio" }]} back={{ href: "/admin", label: "Volver a Administración" }} />
       <PageTitle title="Personas del negocio" subtitle="Dueños, mecánicos y encargado. Nadie se borra: se desactiva." />
       <div className="space-y-4">
-        <CommissionMin canEdit={!!me.data?.permissions.includes("admin.usuarios")} />
+        <CommissionMinLine canChange={!!me.data?.permissions.includes("ajustes.gestionar")} />
         <People canEdit={!!me.data?.permissions.includes("admin.usuarios")} />
       </div>
     </>
@@ -32,60 +34,22 @@ function payLabel(p: Person) {
 }
 
 /**
- * DEC-069 (Kenry, 02-dic): ningún mecánico con comisión puede tener menos del mínimo
- * (20 %, por si es aprendiz). El dueño lo cambia aquí; vale para lo que se guarde desde ahora.
+ * DEC-069 (Kenry, 02-dic): ningún mecánico con comisión puede tener menos del mínimo.
+ * El mínimo se cambia en Ajustes → Taller (DEC-070); aquí solo se dice cuánto es.
  */
-function CommissionMin({ canEdit }: { canEdit: boolean }) {
-  const utils = api.useUtils();
+function CommissionMinLine({ canChange }: { canChange: boolean }) {
   const min = api.staff.commissionMin.useQuery();
-  const [editing, setEditing] = useState(false);
-  const [value, setValue] = useState("");
-  const save = api.staff.setCommissionMin.useMutation({
-    onSuccess: () => {
-      void utils.staff.invalidate();
-      setEditing(false);
-    },
-  });
   return (
-    <Card title="Comisión mínima">
-      {!editing ? (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className="text-sm text-neutral-300">
-            Un mecánico con comisión gana al menos <span className="font-semibold">{min.data ? pct(min.data) : "…"}</span> de la mano de
-            obra. Los que ya tenían menos lo conservan hasta que se editen.
-          </p>
-          {canEdit && min.data && (
-            <Button
-              variant="secondary"
-              onClick={() => {
-                setValue(String(Number((Number(min.data) * 100).toFixed(2))));
-                setEditing(true);
-              }}
-            >
-              Cambiar
-            </Button>
-          )}
-        </div>
+    <p className="rounded-lg border border-neutral-800 bg-neutral-900 px-4 py-3 text-sm text-neutral-300">
+      Un mecánico con comisión gana al menos <span className="font-semibold">{min.data ? pct(min.data) : "…"}</span> de la mano de obra.{" "}
+      {canChange ? (
+        <Link href="/ajustes#taller" className="text-brand-600 font-medium hover:underline">
+          Cambiar en Ajustes →
+        </Link>
       ) : (
-        <div className="flex flex-wrap items-end gap-3">
-          <Field label="Comisión mínima (%)">
-            <Input inputMode="decimal" autoFocus className="w-28" value={value} onChange={(e) => setValue(e.target.value.replace(/[^\d.]/g, ""))} />
-          </Field>
-          <Button
-            disabled={!value || Number(value) >= 100 || save.isPending}
-            onClick={() => save.mutate({ rate: (Number(value) / 100).toFixed(4) })}
-          >
-            Guardar
-          </Button>
-          <Button variant="secondary" onClick={() => setEditing(false)}>
-            Cancelar
-          </Button>
-          <div className="w-full">
-            <Alert>{save.error && errorMessage(save.error)}</Alert>
-          </div>
-        </div>
+        "Lo cambia un dueño en Ajustes."
       )}
-    </Card>
+    </p>
   );
 }
 

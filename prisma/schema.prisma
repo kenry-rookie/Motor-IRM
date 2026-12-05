@@ -127,6 +127,7 @@ model AppUser {
   cashInjectionsAuthorized     CashInjection[]            @relation("CashInjectionAuthorizedBy")
   cashInjectionsRegistered     CashInjection[]            @relation("CashInjectionRegisteredBy")
   settingsUpdated              AppSetting[]
+  logoUpdated                  AppLogo[]
   supplierReturns              SupplierReturn[]
   inventoryMovements           InventoryMovement[]
   cashSessionsOpened           CashSession[]              @relation("CashSessionOpenedBy")
@@ -1031,6 +1032,7 @@ model CashInjection {
 }
 
 /// Ajustes del negocio que el dueño cambia sin tocar el código (clave → valor).
+/// Las claves y sus valores por defecto están en src/server/domain/settings.ts (DEC-070).
 /// 'comision_minima' = porcentaje mínimo de comisión de un mecánico ("0.20" = 20 %).
 model AppSetting {
   key             String   @id(map: "pk_app_setting") @db.VarChar(50)
@@ -1041,4 +1043,18 @@ model AppSetting {
   updatedBy AppUser? @relation(fields: [updatedByUserId], references: [id], onDelete: Restrict, map: "fk_app_setting_updated_by_user_id")
 
   @@map("app_setting")
+}
+
+/// DEC-071: el logo del negocio (una sola fila, id = 1). PNG o JPG de hasta 200 KB,
+/// guardado en la base para que entre en los respaldos. Sin imagen = sin logo.
+model AppLogo {
+  id              Int      @id(map: "pk_app_logo") @default(1) @db.SmallInt
+  mimeType        String?  @map("mime_type") @db.VarChar(20)
+  data            Bytes?
+  updatedAt       DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @map("updated_at") @db.Timestamptz(0)
+  updatedByUserId Int?     @map("updated_by_user_id")
+
+  updatedBy AppUser? @relation(fields: [updatedByUserId], references: [id], onDelete: Restrict, map: "fk_app_logo_updated_by_user_id")
+
+  @@map("app_logo")
 }

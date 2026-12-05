@@ -21,7 +21,7 @@ import { PrintPrompt } from "~/app/_components/print-prompt";
 import { ServiceCatalogPicker } from "~/app/_components/service-catalog";
 import { cleanTerms, TermsForm, withTendered } from "~/app/_components/terms-form";
 import { Alert, Badge, Button, Card, cx, Dialog, EmptyState, Field, Input, Kbd, PageTitle } from "~/app/_components/ui";
-import { errorMessage } from "~/lib/errors";
+import { errorMessage, isWrongPassword } from "~/lib/errors";
 import { docNo, invoiceNo } from "~/lib/business";
 import { dec, formatDay, money, usdOf } from "~/lib/format";
 import { LABELS, type ServiceOrderStatus } from "~/server/domain/constants";
@@ -753,6 +753,11 @@ function SaleTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: Tic
       void utils.reports.invalidate();
       onCharged(tab, r.id, r.total.toString());
     },
+    onError: (err) => {
+      // Clave del dueño equivocada: se vacía para escribirla de nuevo (Kenry, 05-dic).
+      const a = tab.terms.authorizer;
+      if (a?.password && isWrongPassword(err)) update({ terms: { ...tab.terms, authorizer: { ...a, password: "" } } });
+    },
   });
   const total = linesTotal(tab.lines);
   const needsAuthorization =
@@ -842,6 +847,11 @@ function ServiceTicket({ tab, perms, searchRef, chargeRef, update, onCharged }: 
       void utils.service.invalidate();
       void utils.reports.invalidate();
       onCharged(tab, r.id, r.total.toString());
+    },
+    onError: (err) => {
+      // Clave del dueño equivocada: se vacía para escribirla de nuevo (Kenry, 05-dic).
+      const a = tab.terms.authorizer;
+      if (a?.password && isWrongPassword(err)) update({ terms: { ...tab.terms, authorizer: { ...a, password: "" } } });
     },
   });
   const accepted = order.data?.additionalFaults.filter((f) => f.decision === "ACEPTADA") ?? [];

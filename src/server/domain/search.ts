@@ -1,4 +1,5 @@
 import { type DbClient, type Prisma } from "~/server/db";
+import { lowStock } from "~/server/domain/settings";
 import { intList, Sql } from "~/server/domain/sql";
 
 /**
@@ -66,8 +67,7 @@ export type ProductFilters = {
   offset?: number;
 };
 
-/** "Poco stock" until each product has its own minimum (Phase 5). */
-export const LOW_STOCK = 2;
+/** "Poco stock": de 1 a N unidades, N en Ajustes → Inventario (DEC-070; antes fijo en 2). */
 
 export async function searchProductIds(db: Db, f: ProductFilters) {
   const q = new Sql();
@@ -93,7 +93,7 @@ export async function searchProductIds(db: Db, f: ProductFilters) {
   if (f.qualityTier) where.push(`p.quality_tier = ${q.p(f.qualityTier, "text")}`);
   if (f.supplierId) where.push(`${q.p(f.supplierId, "int")} = ANY(o.supplier_ids)`);
   if (f.stock === "agotado") where.push("p.stock = 0");
-  if (f.stock === "poco") where.push(`p.stock BETWEEN 1 AND ${LOW_STOCK}`);
+  if (f.stock === "poco") where.push(`p.stock BETWEEN 1 AND ${q.p(await lowStock(db), "int")}`);
   if (f.stock === "disponible") where.push("p.stock > 0");
 
   const order = {

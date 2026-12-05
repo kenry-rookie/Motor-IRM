@@ -4,7 +4,7 @@ import { useState } from "react";
 
 import { CatalogTable } from "~/app/(app)/admin/catalog-table";
 import { type ServiceType } from "~/app/_components/service-catalog";
-import { Alert, Badge, Button, Card, Dialog, Field, Input, PageTitle, SearchField, Select, Table } from "~/app/_components/ui";
+import { Alert, BackBar, Badge, Button, Card, Dialog, Field, Input, PageTitle, SearchField, Select, Table } from "~/app/_components/ui";
 import { errorMessage, fieldErrors } from "~/lib/errors";
 import { money } from "~/lib/format";
 import { api } from "~/trpc/react";
@@ -34,6 +34,7 @@ export default function JobsPage() {
 
   return (
     <>
+      <BackBar crumbs={[{ label: "Administración", href: "/admin" }, { label: "Trabajos del taller" }]} back={{ href: "/admin", label: "Volver a Administración" }} />
       <PageTitle
         title="Trabajos del taller"
         subtitle="Lo que se elige al recibir una moto y se cobra como mano de obra"

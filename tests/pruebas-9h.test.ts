@@ -198,10 +198,10 @@ describe("forma de pago del mecánico y comisión mínima (DEC-069)", () => {
     // La base también lo impide (aunque alguien se salte la API).
     await expect(db.staff.create({ data: { name: "Sin pago", phone: "8000-0098", kind: "MECANICO" } })).rejects.toThrow();
     await expect(db.staff.create({ data: { name: "Muy poco", phone: "8000-0097", kind: "MECANICO", commissionRate: "0.0500" } })).rejects.toThrow();
-    // Se cambia el mínimo y vale desde ya.
-    await admin.staff.setCommissionMin({ rate: "0.3000" });
+    // Se cambia el mínimo (desde la 9i, en Ajustes → Taller) y vale desde ya.
+    await admin.settings.save({ section: "taller", values: { comisionMinima: "0.3000" }, confirmPassword: OWNER.password });
     await expect(admin.staff.save({ ...base, id: ok.id, commissionRate: "0.2500" })).rejects.toThrow("30");
-    await admin.staff.setCommissionMin({ rate: "0.2000" });
+    await admin.settings.save({ section: "taller", values: { comisionMinima: "0.2000" }, confirmPassword: OWNER.password });
     expect(await admin.staff.commissionMin()).toBe("0.2000");
   });
 });

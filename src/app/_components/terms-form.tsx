@@ -4,7 +4,7 @@ import { useEffect } from "react";
 
 import { type TermsDraft } from "~/app/(app)/ventas/tabs-store";
 import { Field, Input, Segmented, Select } from "~/app/_components/ui";
-import { rememberedRate, rememberRate } from "~/lib/exchange-rate";
+import { rememberRate, useSuggestedRate } from "~/lib/exchange-rate";
 import { addDaysISO, todayISO } from "~/lib/format";
 import { api, type RouterInputs } from "~/trpc/react";
 
@@ -28,6 +28,7 @@ export function TermsForm({
   creditBlockedReason?: string | null;
 }) {
   const methods = api.admin.catalog.useQuery({ kind: "paymentMethod" });
+  const suggestedRate = useSuggestedRate();
   const active = methods.data?.filter((m) => m.active) ?? [];
   const firstMethod = active[0]?.id;
   useEffect(() => {
@@ -74,9 +75,10 @@ export function TermsForm({
               value={terms.payment.currency}
               onChange={(e) => {
                 const currency = e.target.value as "NIO" | "USD";
-                // The last rate used at this computer, so it isn't typed every time.
+                // What was already typed in this sale; if nothing, the rate of the day
+                // from Ajustes (DEC-070) or the last one used at this computer.
                 const typed = terms.payment!.exchangeRate?.trim();
-                const exchangeRate = currency === "USD" ? [typed, rememberedRate()].find((v) => !!v) : undefined;
+                const exchangeRate = currency === "USD" ? [typed, suggestedRate()].find((v) => !!v) : undefined;
                 onChange({ ...terms, payment: { ...terms.payment!, currency, exchangeRate } });
               }}
             >

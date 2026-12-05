@@ -36,6 +36,7 @@ export const PERMISSIONS = {
   "reportes.ver": "Ver reportes y cierre de caja",
   "catalogos.gestionar": "Mantener catálogos (marcas, categorías, motivos, métodos de pago…)",
   "admin.usuarios": "Administrar usuarios, roles y permisos",
+  "ajustes.gestionar": "Cambiar los ajustes del negocio (solo dueños)",
 } as const;
 
 export type PermissionCode = keyof typeof PERMISSIONS;
