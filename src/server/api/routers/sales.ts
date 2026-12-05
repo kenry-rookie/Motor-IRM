@@ -4,6 +4,7 @@ import { parseDocNo } from "~/lib/business";
 import { fail } from "~/server/api/errors";
 import { createTRPCRouter, permissionProcedure } from "~/server/api/trpc";
 import { requireOpenCash } from "~/server/domain/cash";
+import { ensureDrawerCash, zDrawerCover } from "~/server/domain/drawer";
 import { resolveAuthorizer, zAuthorizer } from "~/server/domain/authorize";
 import {
   customerBalances,
@@ -12,7 +13,7 @@ import {
   invoiceBalances,
   openingBalances,
 } from "~/server/domain/balances";
-import { buildProductLines, createInvoice, lineNet, zProductLine, zTerms } from "~/server/domain/billing";
+import { buildProductLines, createInvoice, lineNet, usdCashChange, zProductLine, zTerms } from "~/server/domain/billing";
 import {
   CURRENCIES,
   PAYMENT_TERMS,
@@ -225,6 +226,7 @@ export const salesRouter = createTRPCRouter({
           balance: Dec;
           days_overdue: number | null;
           voided: boolean;
+          paid_with: string | null;
           count: bigint;
           sum_total: Dec;
           sum_paid: Dec;
@@ -235,6 +237,12 @@ export const salesRouter = createTRPCRouter({
         `SELECT si.id, si.invoice_number, b.created_at, b.payment_terms, b.due_date, b.customer_id,
                 c.name AS customer_name, si.service_order_id, u.username AS created_by,
                 b.total, b.returned, b.paid, b.balance, b.days_overdue, b.voided,
+                -- Kenry, 02-dic: «no aparece que fue por transferencia»: cómo se pagó (método y moneda).
+                (SELECT string_agg(DISTINCT pm.name || CASE WHEN cp.currency = 'USD' THEN ' en dólares' ELSE '' END, ', ')
+                   FROM customer_payment_allocation a
+                   JOIN customer_payment cp ON cp.id = a.customer_payment_id
+                   JOIN payment_method pm ON pm.id = cp.payment_method_id
+                  WHERE a.sale_invoice_id = si.id) AS paid_with,
                 count(*) OVER () AS count,
                 -- A voided invoice counts as billed 0 and collected 0 (its money went back).
                 sum(CASE WHEN b.voided THEN 0 ELSE b.total - b.returned END) OVER () AS sum_total,
@@ -261,6 +269,7 @@ export const salesRouter = createTRPCRouter({
           balance: r.balance,
           overdue: (r.days_overdue ?? 0) > 0,
           voided: r.voided,
+          paidWith: r.paid_with,
         })),
         // With an offset past the end there are no rows to read the totals from.
         count: first ? Number(first.count) : 0,
@@ -277,7 +286,7 @@ export const salesRouter = createTRPCRouter({
    * the same rules (tg_sale_invoice_void_check) and blocks new payments/returns.
    */
   voidInvoice: permissionProcedure("ventas.anular")
-    .input(z.object({ saleInvoiceId: zId, reason: z.string().trim().min(5, "Escriba el motivo (al menos 5 letras)").max(200) }))
+    .input(z.object({ saleInvoiceId: zId, reason: z.string().trim().min(5, "Escriba el motivo (al menos 5 letras)").max(200), drawerCover: zDrawerCover }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM sale_invoice WHERE id = ${input.saleInvoiceId} FOR UPDATE`;
@@ -318,7 +327,10 @@ export const salesRouter = createTRPCRouter({
         const b = await invoiceBalance(tx, inv.id);
         // What the customer really paid: what a return already gave back doesn't go back twice (DEC-057).
         const refund = b.paid.minus(b.refunded);
-        if (refund.gt(0)) await requireOpenCash(tx); // se devuelve efectivo al cliente
+        if (refund.gt(0)) {
+          await requireOpenCash(tx); // se devuelve efectivo al cliente
+          await ensureDrawerCash(tx, ctx.user, { amount: refund, purpose: `Reembolso por anular la factura ${inv.invoiceNumber ?? inv.id}` }, input.drawerCover);
+        }
         return tx.saleInvoiceVoid.create({
           data: {
             saleInvoiceId: inv.id,
@@ -418,6 +430,7 @@ export const salesRouter = createTRPCRouter({
         lines: z.array(z.object({ saleInvoiceLineId: zId, quantity: zQty })).min(1),
         /** Cash given back now (C$). 0 = nothing is given back (credit stays as a lower balance). */
         refundAmount: zMoney.default("0"),
+        drawerCover: zDrawerCover,
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -427,7 +440,7 @@ export const salesRouter = createTRPCRouter({
         if (reason?.name.trim().toLowerCase() === VOID_REASON.toLowerCase()) {
           throw fail("Para anular la factura use el botón «Anular factura», no una devolución.");
         }
-        const { refundAmount, ...rest } = input;
+        const { refundAmount, drawerCover, ...rest } = input;
         const ret = await createCustomerReturn(tx, ctx.user.id, rest);
         const refund = D(refundAmount);
         if (refund.gt(0)) {
@@ -442,6 +455,7 @@ export const salesRouter = createTRPCRouter({
             );
           }
           await requireOpenCash(tx); // el efectivo sale de la gaveta
+          await ensureDrawerCash(tx, ctx.user, { amount: refund, purpose: `Reembolso por devolución (factura ${input.saleInvoiceId})` }, drawerCover);
           return tx.customerReturn.update({ where: { id: ret.id }, data: { refundAmount: refund } });
         }
         return ret;
@@ -489,6 +503,8 @@ export const salesRouter = createTRPCRouter({
         currency: z.enum(CURRENCIES).default("NIO"),
         exchangeRate: zExchangeRate.optional(),
         paymentMethodId: zId,
+        /** DEC-066: lo que entrega el cliente en la moneda del pago (para el vuelto en córdobas). */
+        tendered: zMoney.optional(),
         allocations: z
           .array(
             z.object({
@@ -544,11 +560,20 @@ export const salesRouter = createTRPCRouter({
             throw fail("Cada abono se aplica a una factura o a un saldo inicial.");
           }
         }
+        const change = await usdCashChange(tx, {
+          paymentMethodId: input.paymentMethodId,
+          currency: input.currency,
+          amount: input.amount,
+          exchangeRate: input.exchangeRate,
+          tendered: input.tendered,
+        });
         return tx.customerPayment.create({
           data: {
             amount: input.amount,
             currency: input.currency,
             exchangeRate: input.currency === "USD" ? input.exchangeRate : null,
+            cashTendered: change?.tendered ?? null,
+            changeNio: change?.changeNio ?? null,
             paymentMethodId: input.paymentMethodId,
             receivedByUserId: ctx.user.id,
             allocations: {
@@ -609,6 +634,9 @@ export const salesRouter = createTRPCRouter({
         currency: p.currency,
         exchangeRate: p.exchangeRate,
         amountNio: toNio(p.amount, p.currency, p.exchangeRate),
+        /** DEC-066: lo que entregó (US$) y el vuelto que se le dio en córdobas. */
+        cashTendered: p.cashTendered,
+        changeNio: p.changeNio,
         method: p.paymentMethod.name,
         receivedBy: p.receivedBy.username,
         customer: customer ? { id: customer.id, name: customer.name, phone: customer.phone, nationalId: customer.nationalId } : null,

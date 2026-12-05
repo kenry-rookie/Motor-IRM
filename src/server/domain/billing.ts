@@ -62,6 +62,8 @@ export const zTerms = z
         paymentMethodId: zId,
         currency: z.enum(CURRENCIES).default("NIO"),
         exchangeRate: zExchangeRate.optional(),
+        /** DEC-066: what the customer hands over, in the payment's currency (for the change). */
+        tendered: zMoney.optional(),
       })
       .optional(),
     authorizer: zAuthorizer,
@@ -217,11 +219,14 @@ export async function createInvoice(
     const p = terms.payment;
     if (p.currency === "USD" && !p.exchangeRate) throw fail("Indique el tipo de cambio del dólar.");
     const amount = p.currency === "USD" ? D(total).div(p.exchangeRate!).toDecimalPlaces(2, 0) : total;
+    const change = await usdCashChange(tx, { ...p, amount });
     await tx.customerPayment.create({
       data: {
         amount,
         currency: p.currency,
         exchangeRate: p.currency === "USD" ? p.exchangeRate : null,
+        cashTendered: change?.tendered ?? null,
+        changeNio: change?.changeNio ?? null,
         paymentMethodId: p.paymentMethodId,
         receivedByUserId: user.id,
         allocations: { create: [{ saleInvoiceId: invoice.id, amount: total }] },
@@ -229,6 +234,37 @@ export async function createInvoice(
     });
   }
   return { id: invoice.id, total };
+}
+
+/**
+ * DEC-066 (Kenry, 02-dic) — Pago en DÓLARES EN EFECTIVO con vuelto en CÓRDOBAS.
+ *
+ * En Nicaragua no circulan centavos de dólar: si se deben US$27.40 y el cliente
+ * da un billete de US$30, el vuelto (US$2.60) se le da en córdobas (C$95). En la
+ * gaveta entran US$30 y salen C$95. Si solo se guardara lo aplicado (US$27.40),
+ * el arqueo esperaría US$2.60 menos y C$95 más de lo que hay.
+ *
+ * Devuelve qué guardar en el cobro (cash_tendered, change_nio), o null cuando no
+ * hace falta:
+ *   - pago en córdobas: el vuelto sale de lo mismo que entró, el arqueo cuadra solo;
+ *   - transferencia u otro método que no es efectivo: no hay vuelto;
+ *   - entregó justo lo que se cobra, o el vuelto se dio en dólares (no se manda `tendered`).
+ */
+export async function usdCashChange(
+  tx: Tx,
+  p: { paymentMethodId: number; currency: "NIO" | "USD"; amount: Prisma.Decimal.Value; exchangeRate?: string | null; tendered?: string },
+) {
+  if (!p.tendered) return null;
+  const tendered = D(p.tendered);
+  const amount = D(p.amount);
+  const sym = p.currency === "USD" ? "US$" : "C$";
+  if (tendered.lt(amount)) throw fail(`El cliente entrega ${sym} ${tendered.toFixed(2)} y se cobran ${sym} ${amount.toFixed(2)}: falta dinero.`);
+  if (p.currency !== "USD" || tendered.eq(amount)) return null;
+  const method = await tx.paymentMethod.findUnique({ where: { id: p.paymentMethodId }, select: { name: true } });
+  if (method?.name.trim().toLowerCase() !== "efectivo") return null;
+  if (!p.exchangeRate) throw fail("Indique el tipo de cambio del dólar.");
+  const changeNio = round2(tendered.minus(amount).times(p.exchangeRate));
+  return changeNio.gt(0) ? { tendered, changeNio } : null;
 }
 
 // ---------------------------------------------------------------------------

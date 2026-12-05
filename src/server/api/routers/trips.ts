@@ -4,6 +4,7 @@ import { fail } from "~/server/api/errors";
 import { createTRPCRouter, permissionProcedure } from "~/server/api/trpc";
 import { purchaseBalances } from "~/server/domain/balances";
 import { requireOpenCash } from "~/server/domain/cash";
+import { ensureDrawerCash, zDrawerCover } from "~/server/domain/drawer";
 import { dayToDate, TRIP_STATUSES, todayInManagua, zDay, zId, zMoney, zOptText, zPositiveMoney } from "~/server/domain/constants";
 import { D } from "~/server/domain/money";
 import { lockOpenTrip, tripSummary, tripSummaries } from "~/server/domain/trips";
@@ -112,12 +113,16 @@ export const tripsRouter = createTRPCRouter({
         tripDate: zDay.refine((d) => d <= todayInManagua(), "El viaje no puede tener fecha futura").optional(),
         /** Taken from the drawer now (C$). 0 = no drawer money (the owner paid from elsewhere). */
         cashTaken: zMoney.default("0"),
+        drawerCover: zDrawerCover,
       }),
     )
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         const cash = D(input.cashTaken);
-        if (cash.gt(0)) await requireOpenCash(tx);
+        if (cash.gt(0)) {
+          await requireOpenCash(tx);
+          await ensureDrawerCash(tx, ctx.user, { amount: cash, purpose: `Viaje de compras a ${input.destination}` }, input.drawerCover);
+        }
         return tx.purchaseTrip.create({
           data: {
             tripDate: dayToDate(input.tripDate ?? todayInManagua()),
@@ -138,7 +143,7 @@ export const tripsRouter = createTRPCRouter({
    * day it was taken (that day's cash is the one that is still open).
    */
   update: manage
-    .input(zTripData.extend({ id: zId, cashTaken: zMoney }))
+    .input(zTripData.extend({ id: zId, cashTaken: zMoney, drawerCover: zDrawerCover }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         const trip = await lockOpenTrip(tx, input.id);
@@ -151,6 +156,8 @@ export const tripsRouter = createTRPCRouter({
             );
           }
           await requireOpenCash(tx);
+          // Si se llevó MÁS, esa diferencia también sale de la gaveta de hoy.
+          await ensureDrawerCash(tx, ctx.user, { amount: cash.minus(trip.cashTaken), purpose: `Viaje de compras V-${String(trip.id).padStart(6, "0")}` }, input.drawerCover);
           takenAt = cash.gt(0) ? (trip.takenAt ?? new Date()) : null;
         }
         return tx.purchaseTrip.update({

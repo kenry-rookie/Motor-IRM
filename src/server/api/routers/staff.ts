@@ -6,6 +6,8 @@ import { requireOpenCash } from "~/server/domain/cash";
 import { dayToDate, STAFF_KINDS, todayInManagua, zDay, zId, zOptText, zPhone, zPositiveMoney, zRate, zText } from "~/server/domain/constants";
 import { totalOf, unpaidCommissions, unsettledAdvances } from "~/server/domain/commission";
 import { D } from "~/server/domain/money";
+import { ensureDrawerCash, zDrawerCover } from "~/server/domain/drawer";
+import { minCommission } from "~/server/domain/settings";
 import { type DbClient, type Prisma } from "~/server/db";
 
 /**
@@ -46,9 +48,13 @@ export const staffRouter = createTRPCRouter({
     ),
 
   /**
-   * DEC-041: who the person is (owner, mechanic, manager), whether they repair
-   * motorcycles, and their commission (e.g. 0.60 = 60 % of labor). No rate = no
-   * commission: owners and the "100 %" mechanic, who is not paid by the system.
+   * DEC-041 / DEC-069: who the person is (owner, mechanic, manager), whether they
+   * repair motorcycles, and how a MECHANIC is paid — one of two, never "nothing":
+   *   fullRate = true   «al 100 %»: keeps all his labor, not paid by the system (no rate).
+   *   commissionRate    a share of the labor (0.60 = 60 %), at least the minimum of
+   *                     Ajustes (comision_minima, 20 %) and less than 100 %.
+   * Before 9h a blank or 0 rate silently meant «al 100 %» (Kenry, 02-dic).
+   * An owner never has a rate; a manager may have one only if he repairs.
    */
   save: permissionProcedure("admin.usuarios")
     .input(
@@ -59,22 +65,53 @@ export const staffRouter = createTRPCRouter({
         kind: z.enum(STAFF_KINDS).default("MECANICO"),
         canRepair: z.boolean().optional(),
         commissionRate: zRate.nullish(),
+        fullRate: z.boolean().default(false),
         active: z.boolean().default(true),
       }),
     )
-    .mutation(({ ctx, input }) => {
-      // 100 % = like an owner: not paid by the system, so no rate at all (migration 8).
-      const hasRate = !!input.commissionRate && D(input.commissionRate).gt(0) && D(input.commissionRate).lt(1);
-      if (input.kind === "DUENO" && hasRate) throw fail("Un dueño no cobra comisión.");
+    .mutation(async ({ ctx, input }) => {
+      const rate = input.commissionRate ? D(input.commissionRate) : null;
+      const canRepair = input.canRepair ?? input.kind !== "ENCARGADO";
+      if (input.kind === "DUENO" && rate) throw fail("Un dueño no cobra comisión.");
+      if (input.fullRate && input.kind !== "MECANICO") throw fail("Solo un mecánico puede ir «al 100 %».");
+      if (input.fullRate && rate) throw fail("Al 100 % no lleva porcentaje: quite el porcentaje o desmarque «al 100 %».");
+      if (rate) {
+        if (rate.gte(1)) throw fail("El porcentaje debe ser menor que 100 %. Para el 100 % marque «Va al 100 %».");
+        const min = await minCommission(ctx.db);
+        if (rate.lt(min)) throw fail(`La comisión mínima es ${min.times(100).toFixed(0)} % (se cambia en Ajustes).`);
+        if (input.kind === "ENCARGADO" && !canRepair) throw fail("Un encargado que no repara motos no lleva comisión.");
+      }
+      if (input.kind === "MECANICO" && !input.fullRate && !rate) {
+        throw fail("Escriba el porcentaje de comisión del mecánico, o marque «Va al 100 %».");
+      }
       const data = {
         name: input.name,
         phone: input.phone,
         kind: input.kind,
-        canRepair: input.canRepair ?? input.kind !== "ENCARGADO",
-        commissionRate: hasRate ? input.commissionRate : null,
+        canRepair,
+        commissionRate: input.kind === "DUENO" ? null : rate,
+        fullRate: input.kind === "MECANICO" && input.fullRate,
         active: input.active,
       };
       return input.id ? ctx.db.staff.update({ where: { id: input.id }, data }) : ctx.db.staff.create({ data });
+    }),
+
+  /** DEC-069: la comisión mínima de Ajustes (para mostrarla y validar en el formulario). */
+  commissionMin: view.query(async ({ ctx }) => (await minCommission(ctx.db)).toFixed(4)),
+
+  /**
+   * Cambia la comisión mínima. Solo vale para lo que se guarde desde ahora: un
+   * mecánico que ya tenía menos conserva su porcentaje hasta que lo editen.
+   */
+  setCommissionMin: permissionProcedure("admin.usuarios")
+    .input(z.object({ rate: zRate }))
+    .mutation(({ ctx, input }) => {
+      if (D(input.rate).gte(1)) throw fail("La comisión mínima debe ser menor que 100 %.");
+      return ctx.db.appSetting.upsert({
+        where: { key: "comision_minima" },
+        create: { key: "comision_minima", value: D(input.rate).toFixed(4), updatedByUserId: ctx.user.id },
+        update: { value: D(input.rate).toFixed(4), updatedByUserId: ctx.user.id, updatedAt: new Date() },
+      });
     }),
 
   /** What the mechanic has earned and not been paid yet, minus advances. */
@@ -91,7 +128,7 @@ export const staffRouter = createTRPCRouter({
 
   /** BR-103: an advance can't exceed what the mechanic has already earned and not received. */
   giveAdvance: pay
-    .input(z.object({ staffId: zId, amount: zPositiveMoney }))
+    .input(z.object({ staffId: zId, amount: zPositiveMoney, drawerCover: zDrawerCover }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         await requireOpenCash(tx);
@@ -102,6 +139,8 @@ export const staffRouter = createTRPCRouter({
         if (D(input.amount).gt(available)) {
           throw fail(`Solo tiene C$ ${available.toFixed(2)} ganados sin cobrar; no se puede adelantar más.`);
         }
+        const person = await tx.staff.findUniqueOrThrow({ where: { id: input.staffId }, select: { name: true } });
+        await ensureDrawerCash(tx, ctx.user, { amount: input.amount, purpose: `Adelanto a ${person.name}` }, input.drawerCover);
         return tx.staffAdvance.create({
           data: { staffId: input.staffId, amount: input.amount, givenByUserId: ctx.user.id },
         });
@@ -110,7 +149,7 @@ export const staffRouter = createTRPCRouter({
 
   /** Creates the payout for the period and attaches orders and advances to it. */
   createPayout: pay
-    .input(z.object({ staffId: zId, periodStart: zDay, periodEnd: zDay, markPaid: z.boolean().default(true) }))
+    .input(z.object({ staffId: zId, periodStart: zDay, periodEnd: zDay, markPaid: z.boolean().default(true), drawerCover: zDrawerCover }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         if (input.periodEnd < input.periodStart) throw fail("El fin del periodo es antes del inicio.");
@@ -120,6 +159,12 @@ export const staffRouter = createTRPCRouter({
         const orders = await unpaidCommissions(tx, input.staffId, until);
         const advances = await unsettledAdvances(tx, input.staffId, until);
         if (orders.length === 0 && advances.length === 0) throw fail("No hay comisiones ni adelantos pendientes.");
+        if (input.markPaid) {
+          // Lo que sale de la gaveta: comisiones − adelantos (si es positivo).
+          const net = totalOf(orders).minus(totalOf(advances));
+          const person = await tx.staff.findUniqueOrThrow({ where: { id: input.staffId }, select: { name: true } });
+          await ensureDrawerCash(tx, ctx.user, { amount: net, purpose: `Pago a ${person.name}` }, input.drawerCover);
+        }
         const today = todayInManagua();
         const payout = await tx.staffPayout.create({
           data: {
@@ -144,9 +189,12 @@ export const staffRouter = createTRPCRouter({
       }),
     ),
 
-  markPayoutPaid: pay.input(z.object({ staffPayoutId: zId })).mutation(({ ctx, input }) =>
+  markPayoutPaid: pay.input(z.object({ staffPayoutId: zId, drawerCover: zDrawerCover })).mutation(({ ctx, input }) =>
     ctx.db.$transaction(async (tx) => {
       await requireOpenCash(tx);
+      const payout = await tx.staffPayout.findUniqueOrThrow({ where: { id: input.staffPayoutId }, include: { staff: { select: { name: true } } } });
+      if (payout.paidOn) throw fail("Ese pago ya está marcado como pagado.");
+      await ensureDrawerCash(tx, ctx.user, { amount: await payoutNet(tx, payout.id), purpose: `Pago a ${payout.staff.name}` }, input.drawerCover);
       return tx.staffPayout.update({
         where: { id: input.staffPayoutId },
         data: { paidOn: dayToDate(todayInManagua()), paidByUserId: ctx.user.id },
@@ -203,12 +251,13 @@ export const staffRouter = createTRPCRouter({
   }),
 
   withdrawCash: permissionProcedure("caja.retiros")
-    .input(z.object({ cashWithdrawalReasonId: zId, amount: zPositiveMoney, description: zOptText(200) }))
+    .input(z.object({ cashWithdrawalReasonId: zId, amount: zPositiveMoney, description: zOptText(200), drawerCover: zDrawerCover }))
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         await requireOpenCash(tx);
         const reason = await tx.cashWithdrawalReason.findUnique({ where: { id: input.cashWithdrawalReasonId } });
         if (!reason?.active) throw fail("Ese motivo de retiro no existe o está desactivado.");
+        await ensureDrawerCash(tx, ctx.user, { amount: input.amount, purpose: `Retiro: ${reason.name}` }, input.drawerCover);
         return tx.cashWithdrawal.create({
           data: {
             cashWithdrawalReasonId: input.cashWithdrawalReasonId,
@@ -235,6 +284,7 @@ export const staffRouter = createTRPCRouter({
         amount: zPositiveMoney,
         description: zOptText(200),
         reason: zChangeReason,
+        drawerCover: zDrawerCover,
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -253,6 +303,11 @@ export const staffRouter = createTRPCRouter({
         };
         const after = withdrawalSnapshot({ ...w, ...data });
         if (JSON.stringify(before) === JSON.stringify(after)) throw fail("No cambió nada: el retiro ya tiene esos datos.");
+        // Si hoy se sacó MÁS de lo registrado, esa diferencia también sale de la gaveta de hoy.
+        const more = data.amount.minus(w.amount);
+        if (more.gt(0) && w.withdrawnOn.toISOString().slice(0, 10) === todayInManagua()) {
+          await ensureDrawerCash(tx, ctx.user, { amount: more, purpose: `Corrección del retiro RT-${w.id}` }, input.drawerCover);
+        }
         const updated = await tx.cashWithdrawal.update({ where: { id: w.id }, data });
         await tx.cashWithdrawalChange.create({
           data: { cashWithdrawalId: w.id, action: "EDICION", changedByUserId: ctx.user.id, reason: input.reason, before, after },
@@ -332,4 +387,20 @@ async function withdrawalRights(
   const open = await ctx.db.cashSession.findFirst({ where: { closedAt: null, businessDay: dayToDate(today) }, select: { id: true } });
   if (!open) return { isAdmin, canEdit: false, blockedReason: "La caja de hoy ya se cerró: solo un administrador puede cambiar el retiro." };
   return { isAdmin, canEdit: true, blockedReason: null };
+}
+
+/** Lo que salió de la gaveta en un pago a mecánico: comisiones de sus órdenes − adelantos (igual que v_money_movement). */
+async function payoutNet(tx: Prisma.TransactionClient, payoutId: number) {
+  const [r] = await tx.$queryRaw<{ net: Prisma.Decimal }[]>`
+    SELECT greatest(
+             (SELECT coalesce(sum(round(lab.labor * so.applied_commission_rate, 2)), 0)
+                FROM service_order so
+               CROSS JOIN LATERAL (
+                     SELECT coalesce(sum(l.quantity * l.unit_price - l.discount_amount), 0) AS labor
+                       FROM sale_invoice si JOIN sale_invoice_line l ON l.sale_invoice_id = si.id
+                      WHERE si.service_order_id = so.id AND l.line_type = 'MANO_OBRA') lab
+               WHERE so.staff_payout_id = ${payoutId} AND so.applied_commission_rate IS NOT NULL)
+           - (SELECT coalesce(sum(a.amount), 0) FROM staff_advance a WHERE a.staff_payout_id = ${payoutId}),
+           0) AS net`;
+  return D(r?.net ?? 0);
 }

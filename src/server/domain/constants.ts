@@ -68,7 +68,17 @@ export const TRIP_STATUSES = ["ABIERTO", "CERRADO"] as const;
  * Kinds of v_money_movement (migration 9f, DEC-058), in the order the arqueo
  * shows them. ENTRADA = money comes in; SALIDA = money goes out.
  */
-export const MONEY_IN_KINDS = ["COBRO_VENTA", "COBRO_TALLER", "ABONO_CLIENTE", "COBRO_SIN_REPARTIR", "VUELTO_VIAJE"] as const;
+export const MONEY_IN_KINDS = [
+  "COBRO_VENTA",
+  "COBRO_TALLER",
+  "ABONO_CLIENTE",
+  "COBRO_SIN_REPARTIR",
+  "VUELTO_VIAJE",
+  /** DEC-066: los dólares de más de un pago cuyo vuelto se dio en córdobas. */
+  "DOLARES_DEL_VUELTO",
+  /** DEC-067: dinero que un dueño puso en la gaveta. */
+  "APORTE_CAJA",
+] as const;
 export const MONEY_OUT_KINDS = [
   "RETIRO",
   "PAGO_PROVEEDOR",
@@ -79,6 +89,8 @@ export const MONEY_OUT_KINDS = [
   "REEMBOLSO_DEVOLUCION",
   "REEMBOLSO_ANULACION",
   "REEMBOLSO_GARANTIA",
+  /** DEC-066: córdobas que salieron como vuelto de un pago en dólares. */
+  "VUELTO_CORDOBAS",
 ] as const;
 export const MONEY_KINDS = [...MONEY_IN_KINDS, ...MONEY_OUT_KINDS] as const;
 export type MoneyKind = (typeof MONEY_KINDS)[number];
@@ -141,7 +153,11 @@ export const LABELS = {
     REEMBOLSO_DEVOLUCION: "Reembolsos por devoluciones",
     REEMBOLSO_ANULACION: "Reembolsos por facturas anuladas",
     REEMBOLSO_GARANTIA: "Reembolsos de garantía",
+    DOLARES_DEL_VUELTO: "Dólares que pagaron vueltos en córdobas",
+    VUELTO_CORDOBAS: "Vueltos en córdobas (pagos en dólares)",
+    APORTE_CAJA: "Aportes a la caja (dueño)",
   },
+  cashInjectionSource: { DUENO: "De la bolsa del dueño", OTRO: "Otro (ver nota)" },
   supplierPaymentSource: {
     CAJA: "Efectivo de la caja",
     FUERA_DE_CAJA: "Fuera de la caja (dueño, transferencia)",
