@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { fail } from "~/server/api/errors";
 import { createTRPCRouter, permissionProcedure } from "~/server/api/trpc";
+import { type SessionUser } from "~/server/auth/session";
 import { type DbClient, type Prisma } from "~/server/db";
 import { type PurchaseBalance, purchaseBalances, supplierBalance } from "~/server/domain/balances";
 import { intList, Sql } from "~/server/domain/sql";
@@ -24,6 +25,7 @@ import {
   zOptPhone,
 } from "~/server/domain/constants";
 import { requireOpenCash } from "~/server/domain/cash";
+import { type DrawerCover, ensureDrawerCash, zDrawerCover } from "~/server/domain/drawer";
 import { recordMovement } from "~/server/domain/inventory";
 import { D, sum, toNio } from "~/server/domain/money";
 import { lockOpenTrip } from "~/server/domain/trips";
@@ -42,14 +44,15 @@ async function supplierAccount(db: Prisma.TransactionClient | DbClient, supplier
   const supplier = await db.supplier.findUniqueOrThrow({ where: { id: supplierId } });
   const balance = await supplierBalance(db, supplierId);
   const numbers = new Map(
-    (await db.purchaseInvoice.findMany({ where: { supplierId }, select: { id: true, invoiceNumber: true } })).map((p) => [
+    (await db.purchaseInvoice.findMany({ where: { supplierId }, select: { id: true, invoiceNumber: true, voidedAt: true } })).map((p) => [
       p.id,
-      p.invoiceNumber,
+      p,
     ]),
   );
   const rows = (await purchaseBalances(db, { supplierId })).map((p) => ({
     id: p.purchaseInvoiceId,
-    invoiceNumber: numbers.get(p.purchaseInvoiceId)!,
+    invoiceNumber: numbers.get(p.purchaseInvoiceId)!.invoiceNumber,
+    voidedAt: numbers.get(p.purchaseInvoiceId)!.voidedAt,
     purchaseDate: p.purchaseDate,
     paymentTerms: p.paymentTerms,
     dueDate: p.dueDate,
@@ -77,6 +80,12 @@ async function supplierAccount(db: Prisma.TransactionClient | DbClient, supplier
 
 const userName = { select: { username: true, staff: { select: { name: true } } } } as const;
 
+/** DEC-068: como las facturas de venta (dueños, máximo 3 días). */
+const PURCHASE_VOID_DAYS = 3;
+
+/** «YYYY-MM-DD» de un instante, en hora de Managua (igual que en trips.ts). */
+const managuaDay = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Managua" }).format(d);
+
 /**
  * DEC-058 — Writes a supplier payment saying where the money came from:
  *   CAJA          cash from the drawer → needs today's cash open; counts in the arqueo.
@@ -86,7 +95,7 @@ const userName = { select: { username: true, staff: { select: { name: true } } }
  */
 async function writeSupplierPayment(
   tx: Prisma.TransactionClient,
-  userId: number,
+  user: SessionUser,
   p: {
     supplierId: number;
     purchaseInvoiceId: number | null;
@@ -98,11 +107,21 @@ async function writeSupplierPayment(
     /** Day the debt was paid; CAJA is always today (the money left today's drawer). */
     paidOn: string;
     notes?: string | null;
+    /** DEC-067: if the drawer doesn't have it, an owner authorizes putting in what is missing. */
+    drawerCover?: DrawerCover;
+    supplierName?: string;
   },
 ) {
   if (p.source === "CAJA") {
     if (p.paidOn !== todayInManagua()) throw fail("Un pago con efectivo de la caja es de hoy: no se le pone otra fecha.");
     await requireOpenCash(tx);
+    const name = p.supplierName ?? (await tx.supplier.findUniqueOrThrow({ where: { id: p.supplierId }, select: { name: true } })).name;
+    await ensureDrawerCash(
+      tx,
+      user,
+      { amount: p.amount, currency: p.currency ?? "NIO", exchangeRate: p.exchangeRate, purpose: `Pago a proveedor ${name}` },
+      p.drawerCover,
+    );
   }
   if (p.source === "VIAJE") {
     if (!p.purchaseTripId) throw fail("Elija el viaje de compras con cuyo dinero se pagó.");
@@ -119,7 +138,7 @@ async function writeSupplierPayment(
       paidOn: dayToDate(p.paidOn),
       source: p.source,
       purchaseTripId: p.source === "VIAJE" ? p.purchaseTripId : null,
-      registeredByUserId: userId,
+      registeredByUserId: user.id,
       notes: p.notes ?? null,
     },
   });
@@ -297,6 +316,7 @@ export const purchasingRouter = createTRPCRouter({
           paymentTerms: p.paymentTerms,
           dueDate: p.dueDate,
           purchaseTripId: p.purchaseTripId,
+          voidedAt: p.voidedAt,
           ...pick(balances.get(p.id)!),
         })),
         nextCursor: items.length > limit ? items[limit - 1]!.id : null,
@@ -310,6 +330,7 @@ export const purchasingRouter = createTRPCRouter({
         payments: { orderBy: [{ paidAt: "asc" }, { id: "asc" }], include: { registeredBy: userName, purchaseTrip: { select: { id: true, destination: true } } } },
         supplier: true,
         receivedBy: userName,
+        voidedBy: userName,
         purchaseTrip: { select: { id: true, destination: true, tripDate: true, status: true } },
         lines: { orderBy: { lineNo: "asc" }, include: { product: true, returnLines: { include: { supplierReturn: true } } } },
         returns: { include: { lines: true, returnReason: true } },
@@ -340,6 +361,7 @@ export const purchasingRouter = createTRPCRouter({
           /** Cash purchase outside a trip: paid with drawer cash or with money from outside the drawer. */
           paidFrom: z.enum(["CAJA", "FUERA_DE_CAJA"]).optional(),
           notes: zOptText(200),
+          drawerCover: zDrawerCover,
           lines: z
             .array(
               z.object({
@@ -410,13 +432,14 @@ export const purchasingRouter = createTRPCRouter({
         const total = gross.minus(input.discountAmount);
         if (input.paymentTerms === "CONTADO" && total.gt(0)) {
           const source = trip ? "VIAJE" : input.paidFrom!;
-          await writeSupplierPayment(tx, ctx.user.id, {
+          await writeSupplierPayment(tx, ctx.user, {
             supplierId: input.supplierId,
             purchaseInvoiceId: invoice.id,
             amount: total,
             source,
             purchaseTripId: trip?.id ?? null,
             paidOn: source === "CAJA" ? todayInManagua() : purchaseDay,
+            drawerCover: input.drawerCover,
           });
         }
         return invoice;
@@ -436,6 +459,8 @@ export const purchasingRouter = createTRPCRouter({
     .mutation(({ ctx, input }) =>
       ctx.db.$transaction(async (tx) => {
         await tx.$queryRaw`SELECT id FROM purchase_invoice WHERE id = ${input.purchaseInvoiceId} FOR UPDATE`;
+        const head = await tx.purchaseInvoice.findUniqueOrThrow({ where: { id: input.purchaseInvoiceId }, select: { voidedAt: true } });
+        if (head.voidedAt) throw fail("La compra está anulada: no se le hacen devoluciones.");
         const lines = await tx.purchaseInvoiceLine.findMany({
           where: { purchaseInvoiceId: input.purchaseInvoiceId },
           include: { returnLines: true },
@@ -483,6 +508,91 @@ export const purchasingRouter = createTRPCRouter({
     ),
 
   /**
+   * DEC-068 — Anular una compra mal registrada (Kenry, 02-dic: «faltó ingresar
+   * productos y no se puede editar»). Se anula y se registra bien otra vez.
+   * Nada se borra: la compra y sus pagos quedan en la lista, marcados, y dejan
+   * de contar (saldo, arqueo, último costo por proveedor). Candados:
+   *   - solo un DUEÑO, con motivo, y hasta VOID_DAYS días después de registrada;
+   *   - sin devoluciones al proveedor (esas se arreglan aparte);
+   *   - la mercadería tiene que estar completa en el estante: si ya se vendió o
+   *     usó algo de lo que entró, no se anula (el stock quedaría mal);
+   *   - el efectivo de CAJA solo vuelve a la gaveta si el pago fue HOY con la caja
+   *     abierta; un pago con dinero de un viaje necesita el viaje abierto.
+   * Al registrarla de nuevo, el número de factura queda libre (es otra compra).
+   */
+  voidInvoice: manage
+    .input(z.object({ id: zId, reason: z.string().trim().min(5, "Escriba el motivo (al menos 5 letras)").max(200) }))
+    .mutation(({ ctx, input }) =>
+      ctx.db.$transaction(async (tx) => {
+        await tx.$queryRaw`SELECT id FROM purchase_invoice WHERE id = ${input.id} FOR UPDATE`;
+        const inv = await tx.purchaseInvoice.findUniqueOrThrow({
+          where: { id: input.id },
+          include: {
+            lines: { include: { product: { select: { id: true, name: true, stock: true } } } },
+            returns: { select: { id: true } },
+            payments: { where: { voidedAt: null } },
+          },
+        });
+        if (inv.voidedAt) throw fail("Esta compra ya está anulada.");
+        const me = await tx.appUser.findUniqueOrThrow({ where: { id: ctx.user.id }, include: { staff: true } });
+        if (me.staff?.kind !== "DUENO" || !me.staff.active) throw fail("Solo un dueño puede anular compras.", "FORBIDDEN");
+        if (Date.now() - inv.createdAt.getTime() > PURCHASE_VOID_DAYS * 86_400_000) {
+          throw fail(`La compra se registró hace más de ${PURCHASE_VOID_DAYS} días: ya no se anula. Corrija con una devolución o un ajuste de inventario.`);
+        }
+        if (inv.returns.length) throw fail("Esta compra ya tiene devoluciones al proveedor: no se puede anular.");
+
+        // La mercadería de esta compra tiene que seguir en el estante (por producto: una compra puede traerlo en dos líneas).
+        await tx.$queryRaw`SELECT id FROM product WHERE id IN (SELECT product_id FROM purchase_invoice_line WHERE purchase_invoice_id = ${inv.id}) FOR UPDATE`;
+        const byProduct = new Map<number, { name: string; qty: number }>();
+        for (const l of inv.lines) {
+          const cur = byProduct.get(l.productId) ?? { name: l.product.name, qty: 0 };
+          byProduct.set(l.productId, { name: cur.name, qty: cur.qty + l.quantity });
+        }
+        const stocks = new Map(
+          (await tx.product.findMany({ where: { id: { in: [...byProduct.keys()] } }, select: { id: true, stock: true } })).map((p) => [p.id, p.stock]),
+        );
+        const short = [...byProduct.entries()].filter(([id, x]) => (stocks.get(id) ?? 0) < x.qty);
+        if (short.length) {
+          throw fail(
+            "Ya salió mercadería de esta compra, no se puede anular: " +
+              short.map(([id, x]) => `«${x.name}» entraron ${x.qty} y hay ${stocks.get(id) ?? 0}`).join("; ") +
+              ". Corrija con un ajuste de inventario o registre lo que faltó como otra compra.",
+          );
+        }
+
+        const today = todayInManagua();
+        for (const pay of inv.payments) {
+          if (pay.source === "CAJA") {
+            if (managuaDay(pay.paidAt) !== today) {
+              throw fail("Esta compra se pagó con efectivo de la caja de otro día (ya cerrada): no se puede anular desde aquí.");
+            }
+            await requireOpenCash(tx);
+          }
+          if (pay.source === "VIAJE" && pay.purchaseTripId) await lockOpenTrip(tx, pay.purchaseTripId);
+        }
+
+        // La mercadería sale del estante (ajuste con nota, al costo de la compra).
+        const label = `Anulación de compra C-${String(inv.id).padStart(6, "0")} (factura ${inv.invoiceNumber})`;
+        for (const l of inv.lines) {
+          await recordMovement(tx, {
+            productId: l.productId,
+            movementType: "AJUSTE_SALIDA",
+            quantity: l.quantity,
+            unitCost: l.unitCost,
+            userId: ctx.user.id,
+            notes: `${label}: ${input.reason}`.slice(0, 200),
+          });
+        }
+        const now = new Date();
+        await tx.supplierPayment.updateMany({ where: { purchaseInvoiceId: inv.id, voidedAt: null }, data: { voidedAt: now } });
+        return tx.purchaseInvoice.update({
+          where: { id: inv.id },
+          data: { voidedAt: now, voidedByUserId: ctx.user.id, voidReason: input.reason },
+        });
+      }),
+    ),
+
+  /**
    * Payment to a supplier: to one purchase, or (no purchase) to the opening
    * balance — saying where the money came from (DEC-058).
    */
@@ -498,6 +608,7 @@ export const purchasingRouter = createTRPCRouter({
         source: z.enum(SUPPLIER_PAYMENT_SOURCES),
         purchaseTripId: zId.optional(),
         notes: zOptText(200),
+        drawerCover: zDrawerCover,
       }),
     )
     .mutation(({ ctx, input }) =>
@@ -510,8 +621,13 @@ export const purchasingRouter = createTRPCRouter({
           ? account.purchases.find((p) => p.id === input.purchaseInvoiceId)?.balance
           : account.openingBalance;
         if (owed === undefined) throw fail("Esa compra no es de este proveedor.");
+        if (input.purchaseInvoiceId && account.purchases.find((p) => p.id === input.purchaseInvoiceId)?.voidedAt) {
+          throw fail("Esa compra está anulada: no se le hacen pagos.");
+        }
         if (amountNio.gt(owed)) throw fail(`Solo se deben C$ ${owed.toFixed(2)}.`);
-        return writeSupplierPayment(tx, ctx.user.id, {
+        return writeSupplierPayment(tx, ctx.user, {
+          supplierName: account.supplier.name,
+          drawerCover: input.drawerCover,
           supplierId: input.supplierId,
           purchaseInvoiceId: input.purchaseInvoiceId ?? null,
           amount: input.amount,

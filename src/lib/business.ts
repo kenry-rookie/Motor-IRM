@@ -32,6 +32,7 @@ export const DOC_PREFIX = {
   adelanto: "AD",
   pagoMecanico: "PM",
   garantia: "G",
+  aporte: "AC",
 } as const;
 export type DocKind = keyof typeof DOC_PREFIX;
 
@@ -53,6 +54,7 @@ export const REF_DOC: Record<string, DocKind> = {
   staff_advance: "adelanto",
   staff_payout: "pagoMecanico",
   warranty_claim: "garantia",
+  cash_injection: "aporte",
 };
 
 /**

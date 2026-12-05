@@ -34,6 +34,7 @@ const KIND_TABLES: Partial<Record<DocKind, string[]>> = {
   adelanto: ["staff_advance"],
   pagoMecanico: ["staff_payout"],
   garantia: ["warranty_claim"],
+  aporte: ["cash_injection"],
 };
 
 export const moneyRouter = createTRPCRouter({

@@ -146,3 +146,8 @@ export function cleanTerms(t: Terms, customerId?: number): ApiTerms {
     ? { paymentTerms: "CONTADO", payment: t.payment, customerId, authorizer }
     : { paymentTerms: "CREDITO", dueDate: t.dueDate, monthlyInterest: (t.monthlyInterest ?? "").trim() === "" ? "0" : t.monthlyInterest, customerId, authorizer };
 }
+
+/** DEC-066: agrega lo que entregó el cliente (pago en dólares con vuelto en córdobas). */
+export function withTendered(t: ApiTerms, tendered?: string): ApiTerms {
+  return t.paymentTerms === "CONTADO" && t.payment && tendered ? { ...t, payment: { ...t.payment, tendered } } : t;
+}

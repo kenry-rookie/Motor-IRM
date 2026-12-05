@@ -51,6 +51,11 @@ export default function PrintPaymentPage() {
               Tipo de cambio {dec(d.exchangeRate).toFixed(2)} · equivale a {money(d.amountNio)}
             </p>
           )}
+          {d.cashTendered && d.changeNio && (
+            <p className="text-sm text-[#444]">
+              Entregó {money(d.cashTendered, "USD")} · vuelto en córdobas {money(d.changeNio)}
+            </p>
+          )}
           <p className="mt-1 text-sm text-[#444]">como abono a su cuenta de crédito.</p>
         </div>
 
@@ -65,7 +70,7 @@ export default function PrintPaymentPage() {
           <tbody>
             {d.allocations.map((a) => (
               <tr key={a.id} className="border-b border-[#dde1e6]">
-                <td className="py-1.5">{a.saleInvoiceId ? `Factura ${docNo("factura", a.saleInvoiceId)}` : "Saldo anterior"}</td>
+                <td className="py-1.5">{a.saleInvoiceId ? `Comprobante ${docNo("factura", a.saleInvoiceId)}` : "Saldo anterior"}</td>
                 <td className="py-1.5 text-right tabular-nums">{money(a.amount)}</td>
                 <td className="py-1.5 text-right tabular-nums">{a.balanceNow != null ? money(a.balanceNow) : "—"}</td>
               </tr>

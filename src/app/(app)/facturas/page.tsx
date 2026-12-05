@@ -160,6 +160,7 @@ export default function InvoicesPage() {
                   ) : (
                     "Contado"
                   )}
+                  {i.paidWith && <div className="text-xs text-neutral-500">{i.paidWith}</div>}
                 </td>
                 <td className="tabular-nums">{money(i.total)}</td>
                 <td className="tabular-nums">{money(i.paid)}</td>

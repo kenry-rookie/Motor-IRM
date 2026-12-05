@@ -89,7 +89,7 @@ export default function SupplierPage() {
             {a.purchases.map((p) => (
               <tr key={p.id} className="cursor-pointer" onClick={() => setDetail(p.id)}>
                 <td>
-                  <span className="text-brand-600">{p.invoiceNumber}</span>
+                  <span className="text-brand-600">{p.invoiceNumber}</span> {p.voidedAt && <Badge tone="red">anulada</Badge>}
                   <div className="text-xs text-neutral-500">{docNo("compra", p.id)}</div>
                 </td>
                 <td>{formatDay(p.purchaseDate)}</td>
@@ -119,7 +119,7 @@ export default function SupplierPage() {
       <Card title="Pagos hechos a este proveedor" className="mt-4">
         <Table head={["N.º", "Fecha", "Factura", "Monto", "Con qué dinero", "Registró"]} empty={a.payments.length === 0}>
           {a.payments.map((x) => (
-            <tr key={x.id}>
+            <tr key={x.id} className={x.voidedAt ? "text-neutral-500 line-through" : undefined}>
               <td className="whitespace-nowrap">{docNo("pagoProveedor", x.id)}</td>
               <td>{formatDateTime(x.paidAt)}</td>
               <td>

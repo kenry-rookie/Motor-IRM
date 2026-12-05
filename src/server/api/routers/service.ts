@@ -4,6 +4,7 @@ import { fail } from "~/server/api/errors";
 import { createTRPCRouter, permissionProcedure } from "~/server/api/trpc";
 import { type Prisma } from "~/server/db";
 import { requireOpenCash } from "~/server/domain/cash";
+import { ensureDrawerCash, zDrawerCover } from "~/server/domain/drawer";
 import { resolveAuthorizer } from "~/server/domain/authorize";
 import { buildProductLines, createInvoice, type LineDraft, zProductLine, zTerms } from "~/server/domain/billing";
 import {
@@ -595,6 +596,7 @@ export const serviceRouter = createTRPCRouter({
           replacedPart: z.object({ productId: zId, quantity: zQty }).optional(),
           /** Part the customer paid: the invoice that sold it. */
           partSaleInvoiceId: zId.optional(),
+          drawerCover: zDrawerCover,
         })
         .superRefine((v, c) => {
           if (v.outcome === "REEMBOLSO" && !v.refundAmount)
@@ -625,7 +627,10 @@ export const serviceRouter = createTRPCRouter({
           });
           newServiceOrderId = n.id;
         }
-        if (input.outcome === "REEMBOLSO") await requireOpenCash(tx);
+        if (input.outcome === "REEMBOLSO") {
+          await requireOpenCash(tx);
+          await ensureDrawerCash(tx, ctx.user, { amount: input.refundAmount ?? 0, purpose: `Reembolso de garantía (orden ${original.id})` }, input.drawerCover);
+        }
         const claim = await tx.warrantyClaim.create({
           data: {
             originalServiceOrderId: original.id,

@@ -247,6 +247,9 @@ function PaymentDetail({ id }: { id: number }) {
       <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
         <span className="text-neutral-400">
           {p.method} · recibió {p.receivedBy}
+          {p.changeNio && p.cashTendered && (
+            <> · entregó {money(p.cashTendered, "USD")} y se le dieron {money(p.changeNio)} de vuelto</>
+          )}
           {p.customer && dec(p.customerBalanceNow).gt(0) && <> · el cliente debe en total {money(p.customerBalanceNow)}</>}
         </span>
         <div className="flex gap-3">

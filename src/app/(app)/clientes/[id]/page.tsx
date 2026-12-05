@@ -577,6 +577,10 @@ function PaymentForm({
   });
   const firstCash = methods.data?.find((m) => m.active && m.name.toLowerCase() === "efectivo")?.id;
   const method = methodId > 0 ? methodId : (firstCash ?? 0);
+  /** Solo en efectivo hay vuelto (Kenry, 02-dic: «es una transferencia»). */
+  const isCash = methods.data?.find((m) => m.id === method)?.name.trim().toLowerCase() === "efectivo";
+  /** DEC-066: el vuelto de un pago en dólares se da en córdobas; en dólares solo si es exacto (US$5, US$10). */
+  const [usdChange, setUsdChange] = useState(false);
 
   const debts = pending.data ?? [];
   const owed = debts.reduce((a, p) => a.plus(dec(p.balance)), dec(0));
@@ -601,12 +605,19 @@ function PaymentForm({
   const allocated = Object.values(alloc).reduce((a, v) => a.plus(dec(v || 0)), dec(0));
   /** What is recorded as the payment: exactly what is applied (in dollars, rounded up to the cent like a sale). */
   const recorded = currency === "USD" ? (usdOf(allocated, rate) ?? dec(0)) : allocated;
-  const change = currency === "USD" ? dec(received).minus(recorded) : receivedNio.minus(allocated);
+  const rawChange = currency === "USD" ? dec(received).minus(recorded) : receivedNio.minus(allocated);
+  const change = isCash ? rawChange : dec(0);
   const changeNio = currency === "USD" && usdRate?.gt(0) ? change.times(usdRate).toDecimalPlaces(2) : change;
+  const wholeUsdChange = currency === "USD" && change.gt(0) && change.isInteger();
+  const changeInUsd = wholeUsdChange && usdChange;
+  /** Se manda lo entregado solo cuando el vuelto sale en córdobas: así el arqueo lo descuenta. */
+  const tendered = currency === "USD" && isCash && change.gt(0) && !changeInUsd ? dec(received).toFixed(2) : undefined;
+
   const overAllocated = allocated.gt(receivedNio) && !rateMissing;
   const tooMuchOnOne = debts.some((p) => dec(alloc[`${p.kind}-${p.id}`] ?? 0).gt(dec(p.balance)));
   const owedAfter = owed.minus(allocated);
   const cur = currency === "USD" ? "USD" : "NIO";
+  const changeText = currency === "USD" && !changeInUsd ? money(changeNio) : money(change, cur);
 
   const submit = async () => {
     const lines = Object.entries(alloc)
@@ -620,7 +631,7 @@ function PaymentForm({
     const text =
       `Abono de ${money(recorded, cur)}${currency === "USD" ? ` (= ${money(allocated)})` : ""} a ${lines.length} deuda${lines.length === 1 ? "" : "s"}.\n` +
       `Después del abono debe: ${money(owedAfter)}.` +
-      (change.gt(0) ? `\n\nVuelto para el cliente: ${money(change, cur)}${currency === "USD" ? ` (= ${money(changeNio)} en córdobas)` : ""}.` : "");
+      (change.gt(0) ? `\n\nVuelto para el cliente: ${changeText}${currency === "USD" && !changeInUsd ? " (en córdobas)" : ""}.` : "");
     if (!(await confirmDialog(text, { title: "¿Registrar el abono?", confirmLabel: "Sí, registrar" }))) return;
     pay.mutate({
       customerId,
@@ -628,6 +639,7 @@ function PaymentForm({
       currency,
       exchangeRate: currency === "USD" ? rate : undefined,
       paymentMethodId: method,
+      tendered,
       allocations: lines,
     });
   };
@@ -664,7 +676,7 @@ function PaymentForm({
               <Input inputMode="decimal" value={rate} onChange={(e) => setRate(e.target.value)} />
             </Field>
           )}
-          <Field label={`Monto que entrega (${currency === "USD" ? "US$" : "C$"})`}>
+          <Field label={`${isCash ? "Monto que entrega" : "Monto que paga"} (${currency === "USD" ? "US$" : "C$"})`}>
             <Input
               autoFocus
               inputMode="decimal"
@@ -747,8 +759,25 @@ function PaymentForm({
         </div>
         <div>
           <dt className="text-sm text-neutral-400">Vuelto para el cliente</dt>
-          <dd className="font-display text-2xl font-semibold tabular-nums">{change.gt(0) ? money(change, cur) : money(0, cur)}</dd>
-          {currency === "USD" && change.gt(0) && <dd className="text-sm text-neutral-400 tabular-nums">= {money(changeNio)} en córdobas</dd>}
+          {!isCash ? (
+            <dd className="text-sm text-neutral-400">No hay vuelto: no es efectivo.</dd>
+          ) : (
+            <>
+              <dd className="font-display text-2xl font-semibold tabular-nums">{change.gt(0) ? changeText : money(0)}</dd>
+              {currency === "USD" && change.gt(0) && !changeInUsd && (
+                <dd className="text-sm text-neutral-400 tabular-nums">
+                  en córdobas ({money(change, "USD")} × {dec(rate).toFixed(2)})
+                </dd>
+              )}
+              {wholeUsdChange && (
+                <dd className="mt-1">
+                  <label className="flex items-center gap-2 text-sm">
+                    <input type="checkbox" checked={usdChange} onChange={(e) => setUsdChange(e.target.checked)} /> Darle el vuelto en dólares
+                  </label>
+                </dd>
+              )}
+            </>
+          )}
         </div>
         <div>
           <dt className="text-sm text-neutral-400">Después del abono debe</dt>

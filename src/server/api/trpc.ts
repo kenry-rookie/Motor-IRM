@@ -15,6 +15,7 @@ import { transformer } from "~/lib/transformer";
 import { mapDatabaseError } from "~/server/api/errors";
 import { type PermissionCode } from "~/server/auth/permissions";
 import { getSessionUser, readSessionToken } from "~/server/auth/session";
+import { type DrawerShort } from "~/server/domain/drawer";
 import { db } from "~/server/db";
 
 /**
@@ -38,6 +39,9 @@ const t = initTRPC.context<typeof createTRPCContext>().create({
       data: {
         ...shape.data,
         zodError: error.cause instanceof ZodError ? error.cause.flatten() : null,
+        // DEC-067: «no alcanza el efectivo de la gaveta» — la pantalla abre la ventana
+        // para que un dueño autorice el aporte (ver ~/server/domain/drawer.ts).
+        drawerShort: (error as { drawerShort?: DrawerShort }).drawerShort ?? null,
       },
     };
   },

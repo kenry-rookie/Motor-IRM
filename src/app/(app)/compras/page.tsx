@@ -180,7 +180,9 @@ function Invoices({ canManage }: { canManage: boolean }) {
                 {p.supplier.name}
               </Link>
             </td>
-            <td>{p.invoiceNumber}</td>
+            <td>
+              {p.invoiceNumber} {p.voidedAt && <Badge tone="red">anulada</Badge>}
+            </td>
             <td>{formatDay(p.purchaseDate)}</td>
             <td>{p.paymentTerms === "CREDITO" ? "Crédito" : "Contado"}</td>
             <td>{formatDay(p.dueDate)}</td>
@@ -320,7 +322,7 @@ function Payments() {
       {list.error && <Alert>{errorMessage(list.error)}</Alert>}
       <Table head={["N.º", "Fecha", "Proveedor", "Factura", "Monto", "Con qué dinero", "Registró"]} empty={!list.isLoading && items.length === 0}>
         {items.map((p) => (
-          <tr key={p.id}>
+          <tr key={p.id} className={p.voidedAt ? "text-neutral-500 line-through" : undefined}>
             <td className="whitespace-nowrap">{docNo("pagoProveedor", p.id)}</td>
             <td>{formatDateTime(p.paidAt)}</td>
             <td>
