@@ -82,6 +82,9 @@ model Staff {
   active         Boolean  @default(true)
   kind           String   @default("MECANICO") @db.VarChar(20) // 'DUENO' | 'MECANICO' | 'ENCARGADO'
   canRepair      Boolean  @default(true) @map("can_repair")
+  /// Mecánico «al 100 %» (migración 9h, DEC-069): se queda con toda su mano de obra y no se
+  /// le paga por el sistema; no lleva porcentaje. Un MECANICO va al 100 % o tiene porcentaje.
+  fullRate       Boolean  @default(false) @map("full_rate")
 
   appUser       AppUser?
   payouts       StaffPayout[]
@@ -119,7 +122,11 @@ model AppUser {
   serviceOrderStatusChanges    ServiceOrderStatusChange[]
   warrantyClaims               WarrantyClaim[]
   customerPayments             CustomerPayment[]
-  purchaseInvoices             PurchaseInvoice[]
+  purchaseInvoices             PurchaseInvoice[]          @relation("PurchaseInvoiceReceivedBy")
+  purchaseInvoicesVoided       PurchaseInvoice[]          @relation("PurchaseInvoiceVoidedBy")
+  cashInjectionsAuthorized     CashInjection[]            @relation("CashInjectionAuthorizedBy")
+  cashInjectionsRegistered     CashInjection[]            @relation("CashInjectionRegisteredBy")
+  settingsUpdated              AppSetting[]
   supplierReturns              SupplierReturn[]
   inventoryMovements           InventoryMovement[]
   cashSessionsOpened           CashSession[]              @relation("CashSessionOpenedBy")
@@ -734,6 +741,10 @@ model CustomerPayment {
   exchangeRate     Decimal? @map("exchange_rate") @db.Decimal(10, 4)
   paymentMethodId  Int      @map("payment_method_id")
   receivedByUserId Int      @map("received_by_user_id")
+  /// Pago en dólares en efectivo con vuelto en córdobas (migración 9h, DEC-066): lo que
+  /// entregó el cliente (US$) y el vuelto que se le dio en C$. Vacíos = sin vuelto en córdobas.
+  cashTendered     Decimal? @map("cash_tendered") @db.Decimal(12, 2)
+  changeNio        Decimal? @map("change_nio") @db.Decimal(12, 2)
 
   paymentMethod PaymentMethod               @relation(fields: [paymentMethodId], references: [id], onDelete: Restrict, map: "fk_customer_payment_payment_method_id")
   receivedBy    AppUser                     @relation(fields: [receivedByUserId], references: [id], onDelete: Restrict, map: "fk_customer_payment_received_by_user_id")
@@ -791,15 +802,21 @@ model PurchaseInvoice {
   purchaseTripId   Int?      @map("purchase_trip_id")
   notes            String?   @db.VarChar(200)
   createdAt        DateTime  @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @map("created_at") @db.Timestamptz(0)
+  /// Compra anulada (migración 9h, DEC-068): sigue en la lista, vale 0 y sus pagos no cuentan.
+  voidedAt         DateTime? @map("voided_at") @db.Timestamptz(0)
+  voidedByUserId   Int?      @map("voided_by_user_id")
+  voidReason       String?   @map("void_reason") @db.VarChar(200)
 
   supplier     Supplier              @relation(fields: [supplierId], references: [id], onDelete: Restrict, map: "fk_purchase_invoice_supplier_id")
-  receivedBy   AppUser               @relation(fields: [receivedByUserId], references: [id], onDelete: Restrict, map: "fk_purchase_invoice_received_by_user_id")
+  receivedBy   AppUser               @relation("PurchaseInvoiceReceivedBy", fields: [receivedByUserId], references: [id], onDelete: Restrict, map: "fk_purchase_invoice_received_by_user_id")
+  voidedBy     AppUser?              @relation("PurchaseInvoiceVoidedBy", fields: [voidedByUserId], references: [id], onDelete: Restrict, map: "fk_purchase_invoice_voided_by_user_id")
   purchaseTrip PurchaseTrip?         @relation(fields: [purchaseTripId], references: [id], onDelete: Restrict, map: "fk_purchase_invoice_purchase_trip_id")
   lines        PurchaseInvoiceLine[]
   returns      SupplierReturn[]
   payments     SupplierPayment[]
 
-  @@unique([supplierId, invoiceNumber], map: "uq_purchase_invoice_supplier_id_invoice_number")
+  // uq_purchase_invoice_supplier_id_invoice_number: (supplier, number) único solo entre las
+  // compras NO anuladas — índice parcial en la migración 9h (Prisma no los expresa).
   @@unique([id, supplierId], map: "uq_purchase_invoice_id_supplier_id")
   @@index([purchaseTripId], map: "ix_purchase_invoice_purchase_trip_id")
   @@map("purchase_invoice")
@@ -876,6 +893,8 @@ model SupplierPayment {
   registeredByUserId Int?     @map("registered_by_user_id")
   notes              String?  @db.VarChar(200)
   purchaseTripId     Int?     @map("purchase_trip_id")
+  /// Se marca cuando se anula su compra (migración 9h): sigue en la lista, no cuenta.
+  voidedAt           DateTime? @map("voided_at") @db.Timestamptz(0)
 
   supplier        Supplier         @relation(fields: [supplierId], references: [id], onDelete: Restrict, map: "fk_supplier_payment_supplier_id")
   purchaseInvoice PurchaseInvoice? @relation(fields: [purchaseInvoiceId, supplierId], references: [id, supplierId], onDelete: Restrict, map: "fk_supplier_payment_purchase_invoice_id_supplier_id")
@@ -981,4 +1000,45 @@ model InventoryMovement {
   supplierReturnLine  SupplierReturnLine?  @relation(fields: [supplierReturnLineId, productId], references: [id, productId], onDelete: Restrict, map: "fk_inventory_movement_supplier_return_line")
 
   @@map("inventory_movement")
+}
+
+// ============================================================
+//  Migración 9h — aportes a la caja y ajustes
+// ============================================================
+
+/// Dinero que un dueño pone en la gaveta (DEC-067): cuando una salida de efectivo
+/// es mayor que lo que debería haber, el dueño autoriza con su clave poner lo que
+/// falta. Entra al arqueo como «Aportes a la caja». No se edita ni se borra (trigger).
+model CashInjection {
+  id                 Int      @id(map: "pk_cash_injection") @default(autoincrement())
+  amount             Decimal  @db.Decimal(12, 2)
+  currency           String   @default("NIO") @db.VarChar(3) // 'NIO' | 'USD'
+  exchangeRate       Decimal? @map("exchange_rate") @db.Decimal(10, 4)
+  /// 'DUENO' (de la bolsa del dueño) | 'OTRO' (se explica en notes)
+  source             String   @default("DUENO") @db.VarChar(20)
+  /// Para qué se puso: «Adelanto a Pedro», «Pago a proveedor X»…
+  purpose            String   @db.VarChar(200)
+  notes              String?  @db.VarChar(200)
+  authorizedByUserId Int      @map("authorized_by_user_id")
+  registeredByUserId Int      @map("registered_by_user_id")
+  createdAt          DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @map("created_at") @db.Timestamptz(0)
+
+  authorizedBy AppUser @relation("CashInjectionAuthorizedBy", fields: [authorizedByUserId], references: [id], onDelete: Restrict, map: "fk_cash_injection_authorized_by_user_id")
+  registeredBy AppUser @relation("CashInjectionRegisteredBy", fields: [registeredByUserId], references: [id], onDelete: Restrict, map: "fk_cash_injection_registered_by_user_id")
+
+  @@index([createdAt], map: "ix_cash_injection_created_at")
+  @@map("cash_injection")
+}
+
+/// Ajustes del negocio que el dueño cambia sin tocar el código (clave → valor).
+/// 'comision_minima' = porcentaje mínimo de comisión de un mecánico ("0.20" = 20 %).
+model AppSetting {
+  key             String   @id(map: "pk_app_setting") @db.VarChar(50)
+  value           String   @db.VarChar(200)
+  updatedAt       DateTime @default(dbgenerated("CURRENT_TIMESTAMP(0)")) @map("updated_at") @db.Timestamptz(0)
+  updatedByUserId Int?     @map("updated_by_user_id")
+
+  updatedBy AppUser? @relation(fields: [updatedByUserId], references: [id], onDelete: Restrict, map: "fk_app_setting_updated_by_user_id")
+
+  @@map("app_setting")
 }

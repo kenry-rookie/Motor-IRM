@@ -212,7 +212,8 @@ async function demo(roles: Record<string, number>) {
     ["Segundo Dueño", "8000-0003", null, "DUENO"],
   ] as const) {
     if (!(await db.staff.findFirst({ where: ci(name) }))) {
-      await db.staff.create({ data: { name, phone, commissionRate: rate, kind } });
+      // DEC-069 (migración 9h): un mecánico sin porcentaje es el mecánico «al 100 %».
+      await db.staff.create({ data: { name, phone, commissionRate: rate, kind, fullRate: kind === "MECANICO" && rate === null } });
     }
   }
   const encargado = await db.staff.create({

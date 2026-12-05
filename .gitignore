@@ -50,3 +50,13 @@ yarn-error.log*
 # desktop app (scripts/desktop)
 /.next-prod/
 scripts/desktop/.path
+
+# Artefactos generados / documentación
+Claude outputs/
+
+# Respaldos de BD
+respaldo-antes-9h.sql
+*.sql.bak
+
+# Snapshots
+*.tgz
