@@ -580,8 +580,9 @@ export function MotorcyclePicker({
 type Staff = RouterOutputs["staff"]["list"][number];
 
 /** «Mario · 60 % de mano de obra», «Ana · dueño, sin comisión». */
-export function responsibleLabel(s: Pick<Staff, "name" | "kind" | "commissionRate">) {
+export function responsibleLabel(s: Pick<Staff, "name" | "kind" | "commissionRate" | "fullRate">) {
   if (s.kind === "DUENO") return `${s.name} · dueño, sin comisión`;
+  if (s.fullRate) return `${s.name} · al 100 % (no se paga por el sistema)`;
   if (!s.commissionRate) return `${s.name} · sin comisión`;
   return `${s.name} · ${Math.round(Number(s.commissionRate.toString()) * 100)} % de mano de obra`;
 }

@@ -5,7 +5,7 @@ import { useState } from "react";
 
 import { SupplierPayment } from "~/app/(app)/compras/supplier-form";
 import { confirmDialog } from "~/app/_components/confirm";
-import { Alert, Badge, Button, Card, Dialog, Field, Input, Select, Stat, Table } from "~/app/_components/ui";
+import { Alert, Badge, Button, Card, Dialog, Field, Input, Select, Stat, Table, Textarea } from "~/app/_components/ui";
 import { docNo } from "~/lib/business";
 import { errorMessage } from "~/lib/errors";
 import { dec, formatDateTime, formatDay, money } from "~/lib/format";
@@ -30,11 +30,16 @@ export function PurchaseDetail({ id, compact = false }: { id: number; compact?: 
   const inv = api.purchasing.getInvoice.useQuery({ id });
   const [paying, setPaying] = useState(false);
   const [returning, setReturning] = useState(false);
+  const [voiding, setVoiding] = useState(false);
   if (inv.error) return <Alert>{errorMessage(inv.error)}</Alert>;
   const p = inv.data;
   if (!p) return <p className="text-neutral-400">Cargando…</p>;
   const credit = p.paymentTerms === "CREDITO";
-  const canPay = !!me.data?.permissions.includes("compras.gestionar") && dec(p.balance).gt(0);
+  const voided = !!p.voidedAt;
+  const manages = !!me.data?.permissions.includes("compras.gestionar");
+  const canPay = manages && !voided && dec(p.balance).gt(0);
+  // DEC-068: el servidor revisa además que sea dueño, que la mercadería siga completa y la caja.
+  const canVoid = manages && !voided && p.returns.length === 0 && Date.now() - new Date(p.createdAt).getTime() <= 3 * 86_400_000;
   const gross = p.lines.reduce((a, l) => a.plus(dec(l.unitCost).times(l.quantity)), dec(0));
   const units = p.lines.reduce((a, l) => a + l.quantity, 0);
 
@@ -61,10 +66,21 @@ export function PurchaseDetail({ id, compact = false }: { id: number; compact?: 
             </p>
           )}
           {p.notes && <p>Nota: {p.notes}</p>}
+          {voided && (
+            <p className="text-bad-fg">
+              Anulada por {who(p.voidedBy)} el {formatDateTime(p.voidedAt)}: {p.voidReason}
+            </p>
+          )}
         </div>
         <div className="flex items-center gap-2">
+          {voided && <Badge tone="red">Anulada</Badge>}
           <Badge tone={credit ? "amber" : "green"}>{credit ? `Crédito · vence ${formatDay(p.dueDate)}` : "Contado"}</Badge>
-          {me.data?.permissions.includes("compras.gestionar") && p.lines.some((l) => l.quantity > l.returnLines.reduce((a, r) => a + r.quantity, 0)) && (
+          {canVoid && (
+            <Button variant="secondary" onClick={() => setVoiding(true)}>
+              Anular compra
+            </Button>
+          )}
+          {manages && !voided && p.lines.some((l) => l.quantity > l.returnLines.reduce((a, r) => a + r.quantity, 0)) && (
             <Button variant="secondary" onClick={() => setReturning(true)}>
               Devolución al proveedor
             </Button>
@@ -115,7 +131,7 @@ export function PurchaseDetail({ id, compact = false }: { id: number; compact?: 
         <Card title="Pagos">
           <Table head={["N.º", "Fecha", "Monto", "Con qué dinero", "Registró"]} empty={p.payments.length === 0}>
             {p.payments.map((x) => (
-              <tr key={x.id}>
+              <tr key={x.id} className={x.voidedAt ? "text-neutral-500 line-through" : undefined}>
                 <td className="whitespace-nowrap">{docNo("pagoProveedor", x.id)}</td>
                 <td>{formatDateTime(x.paidAt)}</td>
                 <td className="tabular-nums">
@@ -146,6 +162,9 @@ export function PurchaseDetail({ id, compact = false }: { id: number; compact?: 
         </Card>
       </div>
 
+      <Dialog open={voiding} onClose={() => setVoiding(false)} title={`Anular la compra · factura ${p.invoiceNumber}`}>
+        {voiding && <VoidPurchaseForm id={p.id} cashPaid={p.payments.some((x) => !x.voidedAt && x.source === "CAJA")} onDone={() => setVoiding(false)} />}
+      </Dialog>
       <Dialog open={returning} onClose={() => setReturning(false)} title={`Devolución al proveedor · factura ${p.invoiceNumber}`}>
         {returning && (
           <SupplierReturnForm
@@ -273,6 +292,62 @@ function SupplierReturnForm({
       >
         Registrar devolución al proveedor
       </Button>
+    </div>
+  );
+}
+
+/**
+ * DEC-068 — Anular una compra mal registrada (solo dueños). Se explica qué pasa
+ * antes de hacerlo, porque no se deshace.
+ */
+function VoidPurchaseForm({ id, cashPaid, onDone }: { id: number; cashPaid: boolean; onDone: () => void }) {
+  const utils = api.useUtils();
+  const [reason, setReason] = useState("");
+  const voidIt = api.purchasing.voidInvoice.useMutation({
+    onSuccess: () => {
+      void utils.purchasing.invalidate();
+      void utils.inventory.invalidate();
+      void utils.reports.invalidate();
+      void utils.cash.invalidate();
+      void utils.money.invalidate();
+      onDone();
+    },
+  });
+  return (
+    <div className="space-y-3">
+      <ul className="list-disc space-y-1 pl-5 text-sm text-neutral-300">
+        <li>La compra queda guardada como «Anulada»; no se borra. Su número de factura se puede volver a usar.</li>
+        <li>Los productos salen del inventario (se vuelve al stock de antes de esta compra).</li>
+        <li>Sus pagos dejan de contar{cashPaid ? ": el efectivo de la caja vuelve a contarse en la gaveta de hoy" : ""}.</li>
+        <li>Solo se puede si la mercadería sigue completa (no se ha vendido ni usado nada de lo que entró).</li>
+        <li>Después, registre la compra otra vez, completa y bien.</li>
+      </ul>
+      <Field label="Motivo de la anulación">
+        <Textarea autoFocus value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Por ejemplo: faltó ingresar productos de la factura" />
+      </Field>
+      <Alert>{voidIt.error && errorMessage(voidIt.error)}</Alert>
+      <div className="flex justify-end gap-2">
+        <Button variant="secondary" className="h-11" onClick={onDone}>
+          No anular
+        </Button>
+        <Button
+          variant="danger"
+          className="h-11"
+          disabled={reason.trim().length < 5 || voidIt.isPending}
+          onClick={async () => {
+            if (
+              await confirmDialog("La anulación no se puede deshacer: la compra queda anulada para siempre.", {
+                title: "¿Anular la compra?",
+                confirmLabel: "Sí, anular",
+                danger: true,
+              })
+            )
+              voidIt.mutate({ id, reason });
+          }}
+        >
+          {voidIt.isPending ? "Anulando…" : "Anular compra"}
+        </Button>
+      </div>
     </div>
   );
 }

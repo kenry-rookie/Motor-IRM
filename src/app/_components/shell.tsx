@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { ADMIN_OPTIONS, ADMIN_PERMISSIONS } from "~/app/(app)/admin/options";
 import { ConfirmHost } from "~/app/_components/confirm";
+import { DrawerCoverHost } from "~/app/_components/drawer-cover";
 import { GlobalSearch, GlobalSearchButton } from "~/app/_components/global-search";
 import { ThemeToggle } from "~/app/_components/theme-toggle";
 import { BrandMark, cx } from "~/app/_components/ui";
@@ -564,6 +565,7 @@ export function Shell({
           {children}
         </main>
         <ConfirmHost />
+        <DrawerCoverHost />
       </div>
     </div>
   );

@@ -35,14 +35,17 @@ export default function PrintInvoicePage() {
       <Sheet>
         {d.void && (
           <div
-            aria-label="Factura anulada"
+            aria-label="Comprobante anulado"
             className="pointer-events-none fixed top-1/3 left-1/2 z-10 -translate-x-1/2 -rotate-12 rounded-lg border-8 border-[#c8202a]/70 px-10 py-3 font-display text-7xl font-bold tracking-widest text-[#c8202a]/70"
           >
             ANULADA
           </div>
         )}
+        {/* Kenry, 02-dic: el negocio no está inscrito en la DGI, así que el papel que se
+            entrega no se llama «factura» (eso exige RUC y pie de imprenta fiscal).
+            Dentro del sistema la pantalla sigue llamándose Facturas. */}
         <SheetHeader
-          title="Factura"
+          title="Comprobante de venta"
           number={invoiceNo(d)}
           rows={[
             ["Fecha", formatDateTime(d.createdAt)],
@@ -137,7 +140,7 @@ export default function PrintInvoicePage() {
         {credit && (
           <>
             <p className="mt-6 rounded-md border border-[#c9ced5] px-4 py-2 text-xs text-[#333]">
-              Recibí la mercadería y los servicios de esta factura al crédito. Me comprometo a pagar el saldo de{" "}
+              Recibí la mercadería y los servicios de este comprobante al crédito. Me comprometo a pagar el saldo de{" "}
               <span className="font-semibold">{money(d.balance)}</span> a {BUSINESS.name} a más tardar el{" "}
               <span className="font-semibold">{formatDay(d.extendedDueDate ?? d.dueDate)}</span>. Cada abono se entrega con su comprobante.
             </p>
@@ -152,7 +155,8 @@ export default function PrintInvoicePage() {
           </p>
         )}
         <SheetFooter>
-          <p>Conserve esta factura: se pide para cualquier cambio o garantía.</p>
+          <p>Conserve este comprobante: se pide para cualquier cambio o garantía.</p>
+          <p>Documento interno del negocio. No es una factura fiscal.</p>
         </SheetFooter>
       </Sheet>
     </>

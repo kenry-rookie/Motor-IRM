@@ -141,7 +141,9 @@ export default function TripPage() {
               <tr key={i.id} className="cursor-pointer" onClick={() => setDetail(i.id)}>
                 <td className="whitespace-nowrap text-brand-600">{docNo("compra", i.id)}</td>
                 <td>{i.supplier.name}</td>
-                <td>{i.invoiceNumber}</td>
+                <td>
+                  {i.invoiceNumber} {i.voidedAt && <Badge tone="red">anulada</Badge>}
+                </td>
                 <td>{i.paymentTerms === "CREDITO" ? <Badge tone="amber">Crédito</Badge> : "Contado"}</td>
                 <td className="tabular-nums">
                   {i.lines} · {i.units} u.
@@ -166,7 +168,7 @@ export default function TripPage() {
                 {t.payments
                   .filter((p) => !t.invoices.some((i) => i.id === p.purchaseInvoice?.id))
                   .map((p) => (
-                    <tr key={p.id}>
+                    <tr key={p.id} className={p.voidedAt ? "text-neutral-500 line-through" : undefined}>
                       <td>{docNo("pagoProveedor", p.id)}</td>
                       <td>{p.supplier.name}</td>
                       <td>{p.purchaseInvoice?.invoiceNumber ?? "Saldo anterior"}</td>
