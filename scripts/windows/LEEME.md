@@ -48,5 +48,5 @@ Instalación para la computadora del negocio. Los dueños solo usan el ícono
 - Programador de tareas → «Motor IRM - Servidor» → Historial.
 - PostgreSQL: `services.msc` → `postgresql-x64-17` debe estar «En ejecución» y «Automático».
 
-> Escrito por Claude (23-nov-2026) a pedido de Kenry; **no está probado en Windows todavía**:
-> hacer el ensayo completo en otra PC antes del 10-dic (ver Development en Obsidian).
+> Escrito el 23-nov-2026; **no está probado en Windows todavía**:
+> hacer el ensayo completo en otra PC antes del 10-dic.
